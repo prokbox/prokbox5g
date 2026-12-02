@@ -19,6 +19,7 @@ ProkBox5g is free, open-source firmware for the iPod Video, 5th generation and 5
 - [Building from source](#building-from-source)
 - [How it is made](#how-it-is-made)
 - [Credits](#credits)
+- [Sister projects](#sister-projects)
 - [Licence](#licence)
 - [Not affiliated with Apple](#not-affiliated-with-apple)
 
@@ -79,7 +80,7 @@ Each release also carries the install tool, `ipodpatcher`, ready to run on macOS
 
 ## What's coming
 
-ProkBox5g is in its 0.8 pre-releases. The 0.9 releases add features theme by theme, and 1.0 brings our own start-up software, Disk Mode, recovery and an installer, so you can fully replace the original software if you want to. The next release, 0.9.0, is about sound and languages: better audio, menus in more languages and better song details.
+ProkBox5g is in its 0.9 pre-releases, which add features theme by theme, and 1.0 brings our own start-up software, Disk Mode, recovery and an installer, so you can fully replace the original software if you want to. The next release, 0.9.1, is about album art and other screen improvements, with fixes.
 
 - [What's coming](https://prokbox.github.io/prokbox5g/roadmap/): the release plan, release by release, with the state of every item. It is a plan, not a promise.
 - [Changelog](https://prokbox.github.io/prokbox5g/changelog/): everything that has changed, release by release.
@@ -133,6 +134,18 @@ The full list is in [`CREDITS`](CREDITS).
 - **Codec and support libraries** (under `lib/`) keep their own licences and notices.
 - **Artwork:** all glyphs, gradients and images are original to this project.
 - **Test footage:** the video clips used by the developer device test are not in this repository or in any release. `bcmfw/video/mkclip-real.sh` (a 13-second excerpt) and `bcmfw/video/mkclip-conv.sh` (a 40-second excerpt) make them from the *Sintel* trailer, (c) Blender Foundation | durian.blender.org, licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); the clips they make keep that credit.
+
+## Sister projects
+
+Other people are building software for these players too, and we credit what we learn from them. The full list, with what each one gave us, is on the site's [Sister projects](docs/user/sister-projects.md) page.
+
+- [Rockbox](https://www.rockbox.org/), the base of ProkBox5g;
+- [RockWheel](https://github.com/ssarkisy/RockWheel), by Sergei Sarkisian: fixes and ideas;
+- [PodBox](https://github.com/anthonyfletcher/podbox), by Anthony Fletcher: fixes that reached us through Rockbox;
+- [AstraPod](https://github.com/gfhdhytghd/AstraPod): research on how the original software behaves;
+- [Linnet](https://github.com/jspann21/linnet): ideas;
+- [iPod emulator](https://github.com/siggifly/ipod-emulator), by siggifly: our test emulator is a copy of it;
+- also followed: [Knurl](https://github.com/akbyrner/knurl-ipod), [RockPod](https://github.com/nuxcodes/rockpod) and [RepriseOS](https://github.com/lgreitis/osos-lab).
 
 ## Licence
 

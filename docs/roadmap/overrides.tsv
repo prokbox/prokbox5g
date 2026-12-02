@@ -17,11 +17,12 @@
 # No Apple marks except to name the hardware, no "Rockbox", no owner media, no jargon.
 @theme	0.8.3	A new playback engine, one download for every player, and fixes.
 @theme	0.9.0	Sound and languages: better audio, menus in more languages, better song details, and fixes.
-@theme	0.9.1	Album art, Album Flow and other screen improvements.
-@theme	0.9.2	Sleep and battery life, and the first kit for making your own games, with a Sudoku game.
+@theme	0.9.2	Sleep and battery life, the full Album Flow, sharper album art, crossfade, and the first kit for making your own games, with a Sudoku game.
+@fold	0.9.1	0.9.2
+@note	0.9.2	Version 0.9.1 was a developer-only build and was never published, so everything planned for it now comes in 0.9.2. 0.9.2 comes out once low-power sleep has been proven on real players.
 @theme	0.9.3	Video: more formats, a better video player, and fixes.
 @theme	0.9.4	Your library and USB, and the second game kit, with a short role-playing game.
-@theme	0.9.5	Docks, cars and connections.
+@theme	0.9.5	Docks, cars and connections: the radio remote accessory, car stereos and TV out.
 @theme	0.9.6	Extras, games and more ways to shape your sound, and the third game kit, with an arcade racing game.
 @theme	0.9.7	Polish: a careful clean-up of the whole player, making everything as lean and refined as we can, with no new features.
 @theme	0.9.8	Interoperability Mode, and the last test version before 1.0.
@@ -71,11 +72,11 @@
 163				Files tagged with the newer numbered genres, such as Audiobook and Podcast, show the right genre.		Newer numbered genres show correctly
 167				Now Playing shows every artist on a song, not just the first. Browsing by artist still uses the first artist.		Every artist on Now Playing
 170				Opening some screens while music plays no longer stops the music.		Music keeps playing when opening screens
-6				Album Flow: flip through your albums by their cover art, from the first row of the Music menu.		Album Flow
-288				The video chip does the work of preparing album art, instead of the main processor, so songs start quickly even while art is being built.		Video chip prepares album art
+6		Done		Album Flow: flip through your albums by their cover art, from the first row of the Music menu.		Album Flow
+288		Done		The video chip does the work of preparing album art, instead of the main processor, so songs start quickly even while art is being built.		Video chip prepares album art
 182				A small E badge marks explicit songs and albums.		Badge for explicit songs
 215				In the visualiser, the volume bar slides up and looks like the one in the video player.		Visualiser volume bar like video's
-301				The Now Playing row on the main menu shows sharp album art more often, instead of a blurry small copy.		Sharper art on the main menu
+301		Done		The Now Playing row on the main menu shows sharp album art more often, instead of a blurry small copy.		Sharper art on the main menu
 125		Planned		Damaged cover images no longer show as garbled pictures.		No garbled damaged covers
 125		Considering		We are looking at showing covers saved as progressive JPEGs, which show no art today.		Progressive JPEG covers
 86				Sleep and instant wake, like the original software, so the player rarely needs a full start-up.		Sleep and instant wake
@@ -159,3 +160,42 @@
 503				High-efficiency AAC files play with their full, bright treble instead of a duller sound.		Full-quality HE-AAC
 504				Night Mode: a warm evening tint over the whole screen, on a schedule or by a switch.		Night Mode
 508				Smart playlists that fill themselves in: Favourites, Top Rated, Top 25 Most Played and Recently Added.		Smart playlists
+535				Crossfade Songs: an optional setting that blends the end of one song into the start of the next. Albums played in order stay gapless.		Crossfade between songs
+537				More ways to shape your sound in Settings, such as crossfeed, which makes music on headphones sound less closed-in.		Crossfeed and other sound options
+541				-	
+542				No click when you pause or resume a song.		No click on pause and resume
+543				Jumping to a point in a long audiobook or mix responds sooner.		Quicker jumps in long files
+544				Long song details in FLAC and Ogg files, such as a long list of artists, are kept in full instead of being cut short.		Long song details kept in full
+549		Considering		We are looking at letting newer car stereos, which no longer accept older players, play music from your player.		Newer car stereos
+554				Equaliser presets for popular headphones, plus a larger set made from openly published headphone measurements.		Equaliser presets for headphones
+560				Starting a song from an album or a playlist plays it in order, even if shuffle was on. You can turn shuffle back on at any time.		Albums and playlists play in order
+578				-	
+589				-	
+590				-	
+606				If one damaged file stops a library update, the player skips that file next time, finishes starting, and tells you which file it was.		Damaged files skipped in library updates
+607				-	
+610				Each playlist shows a collage of four album covers. Opening it shows the number of songs and the total playing time.		Cover collages for playlists
+611				From Now Playing, you can open the playing album in Album Flow, and go back to the song with Menu.		Open the playing album in Album Flow
+612				Sound Check keeps an album's own loudness balance when the album plays in order, and evens out songs when you shuffle.		Sound Check that respects albums
+613				Delete a podcast episode on the player, and choose how episodes are sorted.		Delete and sort podcast episodes
+614				If the player ever stops responding, a plain screen tells you how to restart it.		Restart help if the player freezes
+615				Keep holding Play after the player goes to sleep to switch it fully off, or use a new Turn Off row in Settings.		Turn the player fully off
+550				Unplugging your headphones reliably pauses the music.		Unplugging headphones pauses the music
+619				The video converter can add a small travel copy inside a large video file, so the player plays that copy while the full-quality original stays in the same file.		Travel copies inside large videos
+621		Considering		We are looking at making a smaller copy of a video the player cannot play, on the player itself, while it charges.		Convert videos on the player
+688				Album art stored as PNG pictures inside your music files shows, as JPEG art does.		PNG album art
+690				The player is recognised by more modern car stereos over USB.		Works with more car stereos
+693				The music pauses when the player leaves a dock, a car cable or another output, and carries on when it comes back.		Pause when an output goes away
+# 2026-12-02: new features since 0.9.0 (#826)
+320				Watch your videos on a TV, through the dock or an AV cable.		TV out
+404				Digital sound out to dock accessories that support it, over USB.		Digital sound to dock accessories
+423				Videos in AVI and MKV files play too.	
+714				Very long playlists, with more than 2,000 songs, play in full.		Very long playlists
+745				-	
+775				-	
+776				Car stereos and other accessories that control the player through the dock connector work with it.		Car stereos and dock accessories
+782				About shows your player's serial number and model.		Serial number and model in About
+784				The radio remote accessory works: listen to FM radio, with station names.		The radio remote accessory
+818				In Album Flow, pressing the centre button turns a cover over to show the album's songs.		Album Flow: turn a cover to its songs
+821				Low-power sleep: a sleeping player uses far less battery, and still wakes instantly.		Low-power sleep
+708				Album Flow moves like the original: covers glide, slow down and settle with the same feel.		Album Flow moves like the original

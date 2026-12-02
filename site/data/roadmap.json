@@ -31,27 +31,23 @@
    "key": "testing",
    "meaning": "built, being checked",
    "order": 1
+  },
+  {
+   "name": "Done",
+   "key": "done",
+   "meaning": "finished, arrives with its release",
+   "order": 0
   }
  ],
  "releases": [
   {
-   "name": "0.9.1",
-   "heading": "Release 0.9.1",
-   "anchor": "release-091",
-   "theme": "Album art, Album Flow and other screen improvements.",
-   "later": false,
-   "stands": "Under way",
-   "under_way": "4 of 7",
-   "aimed": ""
-  },
-  {
    "name": "0.9.2",
    "heading": "Release 0.9.2",
    "anchor": "release-092",
-   "theme": "Sleep and battery life, and the first kit for making your own games, with a Sudoku game.",
+   "theme": "Sleep and battery life, the full Album Flow, sharper album art, crossfade, and the first kit for making your own games, with a Sudoku game.",
    "later": false,
    "stands": "Under way",
-   "under_way": "3 of 6",
+   "under_way": "7 of 22",
    "aimed": ""
   },
   {
@@ -61,7 +57,7 @@
    "theme": "Video: more formats, a better video player, and fixes.",
    "later": false,
    "stands": "Under way",
-   "under_way": "5 of 19",
+   "under_way": "5 of 22",
    "aimed": ""
   },
   {
@@ -71,17 +67,17 @@
    "theme": "Your library and USB, and the second game kit, with a short role-playing game.",
    "later": false,
    "stands": "Under way",
-   "under_way": "1 of 20",
+   "under_way": "1 of 28",
    "aimed": ""
   },
   {
    "name": "0.9.5",
    "heading": "Release 0.9.5",
    "anchor": "release-095",
-   "theme": "Docks, cars and connections.",
+   "theme": "Docks, cars and connections: the radio remote accessory, car stereos and TV out.",
    "later": false,
    "stands": "Under way",
-   "under_way": "1 of 5",
+   "under_way": "1 of 12",
    "aimed": ""
   },
   {
@@ -91,7 +87,7 @@
    "theme": "Extras, games and more ways to shape your sound, and the third game kit, with an arcade racing game.",
    "later": false,
    "stands": "Under way",
-   "under_way": "1 of 6",
+   "under_way": "1 of 9",
    "aimed": ""
   },
   {
@@ -131,73 +127,46 @@
    "theme": "Ideas for later, in no fixed order.",
    "later": true,
    "stands": "Under way",
-   "under_way": "1 of 7",
+   "under_way": "1 of 8",
    "aimed": ""
   }
  ],
  "items": [
   {
-   "issue": 182,
-   "release": "0.9.1",
-   "status": "In testing",
-   "key": "testing",
-   "short": "Badge for explicit songs",
-   "text": "A small E badge marks explicit songs and albums.",
-   "anchor": "item-badge-for-explicit-songs"
-  },
-  {
    "issue": 6,
-   "release": "0.9.1",
-   "status": "In design",
-   "key": "design",
+   "release": "0.9.2",
+   "status": "Done",
+   "key": "done",
    "short": "Album Flow",
    "text": "Album Flow: flip through your albums by their cover art, from the first row of the Music menu.",
    "anchor": "item-album-flow"
   },
   {
    "issue": 288,
-   "release": "0.9.1",
-   "status": "In design",
-   "key": "design",
+   "release": "0.9.2",
+   "status": "Done",
+   "key": "done",
    "short": "Video chip prepares album art",
    "text": "The video chip does the work of preparing album art, instead of the main processor, so songs start quickly even while art is being built.",
    "anchor": "item-video-chip-prepares-album-art"
   },
   {
    "issue": 301,
-   "release": "0.9.1",
-   "status": "In design",
-   "key": "design",
+   "release": "0.9.2",
+   "status": "Done",
+   "key": "done",
    "short": "Sharper art on the main menu",
    "text": "The Now Playing row on the main menu shows sharp album art more often, instead of a blurry small copy.",
    "anchor": "item-sharper-art-on-the-main-menu"
   },
   {
-   "issue": 215,
-   "release": "0.9.1",
-   "status": "Planned",
-   "key": "planned",
-   "short": "Visualiser volume bar like video's",
-   "text": "In the visualiser, the volume bar slides up and looks like the one in the video player.",
-   "anchor": "item-visualiser-volume-bar-like-video-s"
-  },
-  {
-   "issue": 125,
-   "release": "0.9.1",
-   "status": "Planned",
-   "key": "planned",
-   "short": "No garbled damaged covers",
-   "text": "Damaged cover images no longer show as garbled pictures.",
-   "anchor": "item-no-garbled-damaged-covers"
-  },
-  {
-   "issue": 125,
-   "release": "0.9.1",
-   "status": "Considering",
-   "key": "considering",
-   "short": "Progressive JPEG covers",
-   "text": "We are looking at showing covers saved as progressive JPEGs, which show no art today.",
-   "anchor": "item-progressive-jpeg-covers"
+   "issue": 182,
+   "release": "0.9.2",
+   "status": "In testing",
+   "key": "testing",
+   "short": "Badge for explicit songs",
+   "text": "A small E badge marks explicit songs and albums.",
+   "anchor": "item-badge-for-explicit-songs"
   },
   {
    "issue": 210,
@@ -227,6 +196,24 @@
    "anchor": "item-speed-and-power-matched-to-what-you-do"
   },
   {
+   "issue": 215,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Visualiser volume bar like video's",
+   "text": "In the visualiser, the volume bar slides up and looks like the one in the video player.",
+   "anchor": "item-visualiser-volume-bar-like-video-s"
+  },
+  {
+   "issue": 125,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "No garbled damaged covers",
+   "text": "Damaged cover images no longer show as garbled pictures.",
+   "anchor": "item-no-garbled-damaged-covers"
+  },
+  {
    "issue": 160,
    "release": "0.9.2",
    "status": "Planned",
@@ -252,6 +239,96 @@
    "short": "First game kit, with Sudoku",
    "text": "The first kit for making your own small games and apps, with a guide. It comes with an original Sudoku game built with the kit.",
    "anchor": "item-first-game-kit-with-sudoku"
+  },
+  {
+   "issue": 535,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Crossfade between songs",
+   "text": "Crossfade Songs: an optional setting that blends the end of one song into the start of the next. Albums played in order stay gapless.",
+   "anchor": "item-crossfade-between-songs"
+  },
+  {
+   "issue": 542,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "No click on pause and resume",
+   "text": "No click when you pause or resume a song.",
+   "anchor": "item-no-click-on-pause-and-resume"
+  },
+  {
+   "issue": 544,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Long song details kept in full",
+   "text": "Long song details in FLAC and Ogg files, such as a long list of artists, are kept in full instead of being cut short.",
+   "anchor": "item-long-song-details-kept-in-full"
+  },
+  {
+   "issue": 560,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Albums and playlists play in order",
+   "text": "Starting a song from an album or a playlist plays it in order, even if shuffle was on. You can turn shuffle back on at any time.",
+   "anchor": "item-albums-and-playlists-play-in-order"
+  },
+  {
+   "issue": 615,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Turn the player fully off",
+   "text": "Keep holding Play after the player goes to sleep to switch it fully off, or use a new Turn Off row in Settings.",
+   "anchor": "item-turn-the-player-fully-off"
+  },
+  {
+   "issue": 550,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Unplugging headphones pauses the music",
+   "text": "Unplugging your headphones reliably pauses the music.",
+   "anchor": "item-unplugging-headphones-pauses-the-music"
+  },
+  {
+   "issue": 818,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Album Flow: turn a cover to its songs",
+   "text": "In Album Flow, pressing the centre button turns a cover over to show the album's songs.",
+   "anchor": "item-album-flow-turn-a-cover-to-its-songs"
+  },
+  {
+   "issue": 821,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Low-power sleep",
+   "text": "Low-power sleep: a sleeping player uses far less battery, and still wakes instantly.",
+   "anchor": "item-low-power-sleep"
+  },
+  {
+   "issue": 708,
+   "release": "0.9.2",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Album Flow moves like the original",
+   "text": "Album Flow moves like the original: covers glide, slow down and settle with the same feel.",
+   "anchor": "item-album-flow-moves-like-the-original"
+  },
+  {
+   "issue": 125,
+   "release": "0.9.2",
+   "status": "Considering",
+   "key": "considering",
+   "short": "Progressive JPEG covers",
+   "text": "We are looking at showing covers saved as progressive JPEGs, which show no art today.",
+   "anchor": "item-progressive-jpeg-covers"
   },
   {
    "issue": 169,
@@ -387,6 +464,33 @@
    "short": "Night Mode",
    "text": "Night Mode: a warm evening tint over the whole screen, on a schedule or by a switch.",
    "anchor": "item-night-mode"
+  },
+  {
+   "issue": 619,
+   "release": "0.9.3",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Travel copies inside large videos",
+   "text": "The video converter can add a small travel copy inside a large video file, so the player plays that copy while the full-quality original stays in the same file.",
+   "anchor": "item-travel-copies-inside-large-videos"
+  },
+  {
+   "issue": 423,
+   "release": "0.9.3",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Videos in AVI and MKV files play too.",
+   "text": "Videos in AVI and MKV files play too.",
+   "anchor": "item-videos-in-avi-and-mkv-files-play-too"
+  },
+  {
+   "issue": 714,
+   "release": "0.9.3",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Very long playlists",
+   "text": "Very long playlists, with more than 2,000 songs, play in full.",
+   "anchor": "item-very-long-playlists"
   },
   {
    "issue": 194,
@@ -587,6 +691,78 @@
    "anchor": "item-smart-playlists"
   },
   {
+   "issue": 543,
+   "release": "0.9.4",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Quicker jumps in long files",
+   "text": "Jumping to a point in a long audiobook or mix responds sooner.",
+   "anchor": "item-quicker-jumps-in-long-files"
+  },
+  {
+   "issue": 606,
+   "release": "0.9.4",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Damaged files skipped in library updates",
+   "text": "If one damaged file stops a library update, the player skips that file next time, finishes starting, and tells you which file it was.",
+   "anchor": "item-damaged-files-skipped-in-library-updates"
+  },
+  {
+   "issue": 610,
+   "release": "0.9.4",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Cover collages for playlists",
+   "text": "Each playlist shows a collage of four album covers. Opening it shows the number of songs and the total playing time.",
+   "anchor": "item-cover-collages-for-playlists"
+  },
+  {
+   "issue": 611,
+   "release": "0.9.4",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Open the playing album in Album Flow",
+   "text": "From Now Playing, you can open the playing album in Album Flow, and go back to the song with Menu.",
+   "anchor": "item-open-the-playing-album-in-album-flow"
+  },
+  {
+   "issue": 613,
+   "release": "0.9.4",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Delete and sort podcast episodes",
+   "text": "Delete a podcast episode on the player, and choose how episodes are sorted.",
+   "anchor": "item-delete-and-sort-podcast-episodes"
+  },
+  {
+   "issue": 614,
+   "release": "0.9.4",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Restart help if the player freezes",
+   "text": "If the player ever stops responding, a plain screen tells you how to restart it.",
+   "anchor": "item-restart-help-if-the-player-freezes"
+  },
+  {
+   "issue": 688,
+   "release": "0.9.4",
+   "status": "Planned",
+   "key": "planned",
+   "short": "PNG album art",
+   "text": "Album art stored as PNG pictures inside your music files shows, as JPEG art does.",
+   "anchor": "item-png-album-art"
+  },
+  {
+   "issue": 782,
+   "release": "0.9.4",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Serial number and model in About",
+   "text": "About shows your player's serial number and model.",
+   "anchor": "item-serial-number-and-model-in-about"
+  },
+  {
    "issue": 139,
    "release": "0.9.4",
    "status": "Considering",
@@ -650,6 +826,69 @@
    "anchor": "item-screen-stays-lit-while-connected"
   },
   {
+   "issue": 690,
+   "release": "0.9.5",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Works with more car stereos",
+   "text": "The player is recognised by more modern car stereos over USB.",
+   "anchor": "item-works-with-more-car-stereos"
+  },
+  {
+   "issue": 693,
+   "release": "0.9.5",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Pause when an output goes away",
+   "text": "The music pauses when the player leaves a dock, a car cable or another output, and carries on when it comes back.",
+   "anchor": "item-pause-when-an-output-goes-away"
+  },
+  {
+   "issue": 404,
+   "release": "0.9.5",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Digital sound to dock accessories",
+   "text": "Digital sound out to dock accessories that support it, over USB.",
+   "anchor": "item-digital-sound-to-dock-accessories"
+  },
+  {
+   "issue": 776,
+   "release": "0.9.5",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Car stereos and dock accessories",
+   "text": "Car stereos and other accessories that control the player through the dock connector work with it.",
+   "anchor": "item-car-stereos-and-dock-accessories"
+  },
+  {
+   "issue": 784,
+   "release": "0.9.5",
+   "status": "Planned",
+   "key": "planned",
+   "short": "The radio remote accessory",
+   "text": "The radio remote accessory works: listen to FM radio, with station names.",
+   "anchor": "item-the-radio-remote-accessory"
+  },
+  {
+   "issue": 549,
+   "release": "0.9.5",
+   "status": "Considering",
+   "key": "considering",
+   "short": "Newer car stereos",
+   "text": "We are looking at letting newer car stereos, which no longer accept older players, play music from your player.",
+   "anchor": "item-newer-car-stereos"
+  },
+  {
+   "issue": 320,
+   "release": "0.9.5",
+   "status": "Considering",
+   "key": "considering",
+   "short": "TV out",
+   "text": "Watch your videos on a TV, through the dock or an AV cable.",
+   "anchor": "item-tv-out"
+  },
+  {
    "issue": 32,
    "release": "0.9.6",
    "status": "In development",
@@ -675,6 +914,33 @@
    "short": "Third game kit, with a racing game",
    "text": "The third game kit, for games that take over the whole player, the way video does. It comes with an original arcade racing game built with the kit.",
    "anchor": "item-third-game-kit-with-a-racing-game"
+  },
+  {
+   "issue": 537,
+   "release": "0.9.6",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Crossfeed and other sound options",
+   "text": "More ways to shape your sound in Settings, such as crossfeed, which makes music on headphones sound less closed-in.",
+   "anchor": "item-crossfeed-and-other-sound-options"
+  },
+  {
+   "issue": 554,
+   "release": "0.9.6",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Equaliser presets for headphones",
+   "text": "Equaliser presets for popular headphones, plus a larger set made from openly published headphone measurements.",
+   "anchor": "item-equaliser-presets-for-headphones"
+  },
+  {
+   "issue": 612,
+   "release": "0.9.6",
+   "status": "Planned",
+   "key": "planned",
+   "short": "Sound Check that respects albums",
+   "text": "Sound Check keeps an album's own loudness balance when the album plays in order, and evens out songs when you shuffle.",
+   "anchor": "item-sound-check-that-respects-albums"
   },
   {
    "issue": 33,
@@ -810,6 +1076,15 @@
    "short": "Hard drive starts before you need it",
    "text": "We are looking at starting the hard drive just before you need it, so browsing waits less on hard-drive players.",
    "anchor": "item-hard-drive-starts-before-you-need-it"
+  },
+  {
+   "issue": 621,
+   "release": "Later",
+   "status": "Considering",
+   "key": "considering",
+   "short": "Convert videos on the player",
+   "text": "We are looking at making a smaller copy of a video the player cannot play, on the player itself, while it charges.",
+   "anchor": "item-convert-videos-on-the-player"
   }
  ],
  "not_planned": {
