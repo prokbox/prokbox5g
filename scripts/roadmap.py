@@ -52,6 +52,12 @@ issue) gives it a user-facing sentence.  Developer titles are never used.
 overrides.tsv: tab-separated, '#' lines are comments.
   @theme <TAB> RELEASE <TAB> text       the release's theme, one plain line (needed for every
                                         release that has entries)
+  @fold <TAB> RELEASE <TAB> LATER       a release that was never published: its milestone's
+                                        issues are shown as part of LATER (the tracker keeps
+                                        the milestone as the record)
+  @note <TAB> RELEASE <TAB> text        optional: one or two plain sentences shown under the
+                                        release's heading, not in the plan table (its timing,
+                                        or a change of plan such as a release folded into it)
   @word <TAB> term <TAB> explanation    one line of the "Words on this page" box
   @notplanned_intro <TAB> text          declares the "Not planned" section and gives its intro line
   @notplanned <TAB> key <TAB> title <TAB> text
@@ -148,7 +154,7 @@ def labels_of(issue):
 
 def parse_overrides(path):
     rows, themes, words = [], {}, []
-    notplanned, np_intro = [], []
+    notplanned, np_intro, notes, folds = [], [], {}, {}
     if not os.path.isfile(path):
         raise Fail('%s missing' % path)
     for no, l in enumerate(open(path).read().split('\n'), 1):
@@ -178,8 +184,23 @@ def parse_overrides(path):
                     raise Fail('%s:%d: @notplanned key %r is used twice' % (path, no, key))
                 notplanned.append((key, c[2].strip(), c[3].strip()))
                 continue
+            if c[0] == '@fold':
+                if (len(c) != 3 or not is_version(c[1].strip()) or not is_version(c[2].strip())
+                        or vkey(c[2].strip()) <= vkey(c[1].strip())):
+                    raise Fail('%s:%d: @fold needs a release and a later release it is folded into'
+                               % (path, no))
+                folds[c[1].strip()] = c[2].strip()
+                continue
+            if c[0] == '@note':
+                if len(c) != 3 or not is_release(c[1].strip()) or not c[2].strip():
+                    raise Fail('%s:%d: @note needs a release (x.y[.z] or Later) and one or two plain '
+                               'sentences' % (path, no))
+                if c[1].strip() in notes:
+                    raise Fail('%s:%d: @note for %s is given twice' % (path, no, c[1].strip()))
+                notes[c[1].strip()] = c[2].strip()
+                continue
             if c[0] != '@theme':
-                raise Fail('%s:%d: unknown directive %r (only @theme, @word, @notplanned and '
+                raise Fail('%s:%d: unknown directive %r (only @theme, @note, @word, @notplanned and '
                            '@notplanned_intro; the release order comes from the milestones)' % (path, no, c[0]))
             if len(c) != 3 or not is_release(c[1].strip()) or not c[2].strip():
                 raise Fail('%s:%d: @theme needs a release (x.y[.z] or Later) and one line of text' % (path, no))
@@ -208,7 +229,8 @@ def parse_overrides(path):
         raise Fail('%s: @notplanned entries need an @notplanned_intro line (it declares the section)' % path)
     if np_intro and not notplanned:
         raise Fail('%s: @notplanned_intro declares the "Not planned" section, but it has no @notplanned entries' % path)
-    return rows, themes, words, dict(intro=np_intro[0] if np_intro else '', items=notplanned)
+    return rows, themes, words, dict(intro=np_intro[0] if np_intro else '', items=notplanned,
+                                     notes=notes, folds=folds)
 
 
 def derive_status(issue):
@@ -445,6 +467,9 @@ def render(ver, entries, releases, themes, dues, words=(), notplanned=None):
             raise Fail('release %s has entries but no theme: add "@theme<TAB>%s<TAB>one plain line" to %s'
                        % (rel, rel, OVERRIDES))
         scrub_check(themes[rel], 'theme of %s' % rel)
+    notes = (notplanned or {}).get('notes') or {}
+    for rel, text in notes.items():
+        scrub_check(text, 'note of %s' % rel)
     for term, meaning in words:
         scrub_check(term + ' ' + meaning, 'word %r' % term)
     L = ['---', 'title: "What\'s coming"',
@@ -475,6 +500,8 @@ def render(ver, entries, releases, themes, dues, words=(), notplanned=None):
     shown = 0
     for rel in shown_rel:
         L += ['## ' + heading(rel), '', themes[rel], '']
+        if notes.get(rel):                   # @note: a plain line on its timing or history
+            L += ['> [!NOTE]', '> ' + notes[rel], '']
         if not by[rel]:
             L += ['Nothing is listed here yet.', '']
             continue
@@ -501,10 +528,24 @@ def render(ver, entries, releases, themes, dues, words=(), notplanned=None):
     return '\n'.join(L).rstrip('\n') + '\n', shown
 
 
+def fold(issues, folds):
+    """@fold: a release that was never published (it became a developer-only
+    build) is shown as part of the release it was folded into; the tracker
+    keeps its own milestone as the record"""
+    if not folds:
+        return issues
+    out = {}
+    for n, i in issues.items():
+        if milestone(i) in folds:
+            i = dict(i, milestone=dict(i['milestone'], title=folds[milestone(i)]))
+        out[n] = i
+    return out
+
+
 def generate(ver, root=REPO, offline=None, with_data=False):
     """-> (page text, entry count), or with with_data (page text, entry count, data text)"""
     rows, themes, words, notplanned = parse_overrides(os.path.join(root, OVERRIDES))
-    issues = load_issues(offline)
+    issues = fold(load_issues(offline), notplanned['folds'])
     entries = build_entries(ver, issues, rows)
     rels, dues = upcoming(ver, issues, themes), due_dates(issues)
     text, n = render(ver, entries, rels, themes, dues, words, notplanned)
