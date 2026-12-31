@@ -75,6 +75,7 @@
 #include "logf.h"
 #include "ipodui/anim.h"        /* UPDATE_TRACE */
 #include "ipodui/uilog.h"       /* ui_log (#278) */
+#include "ipodui/fe_be.h"       /* fe_settings_save() */
 #include "ipodui/artcache.h"
 #include "ipodui/vlimit.h"
 #include "ipodui/volcurve.h"
@@ -456,6 +457,20 @@ bool np_pb_is_book(const struct mp3entry *id3, bool *is_podcast)
     return book;
 }
 
+/* "n of M": also after a shelf changed the queue under the same song */
+void np_pb_queue_pos(struct np_track *t)
+{
+    t->queue_index = playlist_get_display_index() - 1;
+    t->queue_count = playlist_amount();
+    /* 0.8.1: Shuffle Songs counts the library, not the refill window;
+     * both numbers are kept as they go (no scan, no I/O) */
+    t->lib_pos = lib_shuffle_lap_pos(t->queue_count - 1 - t->queue_index);
+    if (t->lib_pos <= 0 && lib_shuffle_active())
+        t->lib_pos = t->queue_index + 1;    /* resumed, not counted: never
+                                             * the window's size as "of" */
+    t->lib_songs = t->lib_pos > 0 ? lib_song_count() : 0;
+}
+
 enum np_snap np_pb_snapshot(struct np_track *t)
 {
     uint32_t before = np_pb_seq(), track = pb_track;
@@ -486,19 +501,7 @@ enum np_snap np_pb_snapshot(struct np_track *t)
     t->is_audiobook = np_pb_is_book(id3, &t->is_podcast);
     t->has_lyrics = metadata_has_lyrics(id3);
     t->stars = np_rating_from_tag(id3->rating);
-    t->queue_index = playlist_get_display_index() - 1;
-    t->queue_count = playlist_amount();
-    /* 0.8.1: Shuffle Songs counts the library, not the refill window;
-     * both numbers are kept as they go (no scan, no I/O) */
-    t->lib_pos = lib_shuffle_lap_pos(t->queue_count - 1 - t->queue_index);
-    t->lib_songs = 0;
-    if (t->lib_pos > 0)
-    {
-        struct lib_stats st;
-
-        if (lib_stats(&st) && st.songs > 0)
-            t->lib_songs = st.songs;
-    }
+    np_pb_queue_pos(t);
     t->length_ms = id3->length;
     memset(&t->scrub, 0, sizeof(t->scrub));
     memset(&t->book, 0, sizeof(t->book));  /* P6: B fills it (book map) */
@@ -760,7 +763,7 @@ static const char *seq_track_why(uint32_t seq)
     return NULL;
 }
 
-bool np_pb_seek(unsigned long ms, uint32_t seq)
+bool np_pb_seek_pause(unsigned long ms UNUSED_ATTR, uint32_t seq)
 {
     const char *why = seq_track_why(seq);
 
@@ -773,6 +776,13 @@ bool np_pb_seek(unsigned long ms, uint32_t seq)
                  (unsigned long)pb_track, 1);
     /* as every other seek path: pause the PCM and mark ff/rw first */
     audio_pre_ff_rewind();
+    return true;
+}
+
+bool np_pb_seek(unsigned long ms, uint32_t seq)
+{
+    if (!np_pb_seek_pause(ms, seq))
+        return false;
     audio_ff_rewind((long)ms);
     return true;
 }
@@ -902,6 +912,33 @@ void np_pb_set_shuffle(enum np_shuffle s)
 int np_pb_repeat(void)
 {
     return global_settings.repeat_mode;
+}
+
+enum np_repeat np_pb_repeat_shelf(void)
+{
+    switch (global_settings.repeat_mode)
+    {
+    case REPEAT_OFF: return NP_REPEAT_OFF;
+    case REPEAT_ONE: return NP_REPEAT_ONE;
+    default:
+        return lib_shuffle_album_on() ? NP_REPEAT_ALBUM : NP_REPEAT_ALL;
+    }
+}
+
+void np_pb_set_repeat(enum np_repeat r)
+{
+    bool album = lib_shuffle_album_on();
+
+    UPDATE_TRACE("np repeat %d -> %d", (int)np_pb_repeat_shelf(), (int)r);
+    /* first: a queue built below asks for it */
+    global_settings.repeat_mode = r == NP_REPEAT_OFF ? REPEAT_OFF
+                                : r == NP_REPEAT_ONE ? REPEAT_ONE
+                                                     : REPEAT_ALL;
+    if (album != (r == NP_REPEAT_ALBUM))
+        lib_shuffle_album(r == NP_REPEAT_ALBUM);
+    if (audio_status() & AUDIO_STATUS_PLAY)
+        audio_flush_and_reload_tracks();    /* what plays next */
+    fe_settings_save();
 }
 
 /* ---- background --------------------------------------------------------- */

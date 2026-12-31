@@ -42,6 +42,11 @@ extern struct codec_api *ci;
 #define strlen(s) codec_strlen(s)
 
 void* codec_malloc(size_t size);
+/* What codec_malloc() has left; and give back all from ptr + size on (ptr
+ * and what was allocated after it: the pool only grows and shrinks at its
+ * end) */
+size_t codec_malloc_left(void);
+void codec_malloc_trim(void *ptr, size_t size);
 void* codec_calloc(size_t nmemb, size_t size);
 void* codec_realloc(void* ptr, size_t size);
 void codec_free(void* ptr);

@@ -1,6 +1,6 @@
 # P19 19-5: the stepped PAN's frames against F2 (bcm_drift parity).  The
 # BCM2722's model runs the title's PAN, and F2 also draws and pushes each
-# step at the PAN's own phase (a tick past each 50 ms step); the model's
+# step at the PAN's own phase (a tick past each 30 ms step); the model's
 # panel must equal the framebuffer in the 152 x 18 window at every step
 # ("np mq parity x=N diff=0"): the same offsets at the same times, the
 # pause at rest included.  The shots are F2's (the framebuffer), the

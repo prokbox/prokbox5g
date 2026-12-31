@@ -155,6 +155,7 @@ struct bvp
     /* liveness */
     uint32_t beat, beat_at_us, beat_same;
     bool beat_valid;
+    uint32_t dead_us;           /* instead of BVP_DEAD_US; 0: that */
 
     uint32_t xfers;             /* 16-bit host-port transfers, measured */
     uint32_t reads;             /* of them, single-word reads (slow) */
@@ -227,11 +228,23 @@ int bvp_feed(struct bvp *v, int64_t pts_us, uint32_t flags);
 
 /* Packets pushed and not yet posted. */
 uint32_t bvp_unposted(const struct bvp *v);
+/* The packets not posted yet leave the FIFO: the image hears of a packet
+   by its FEED alone, so the next one is written over the first of them. */
+void bvp_unpush(struct bvp *v);
+
+/* After bvp_open(), before the first packet: BVP_LEAD packets of one byte,
+   so that the stream begins past the lines the image's SDRAM probe wrote
+   (0 and 0x200), whose old bytes the image may still see. */
+#define BVP_LEAD 9              /* of 64 bytes: to 0x240 */
+void bvp_lead(struct bvp *v);
 
 /* Reads FIFO_RD and retires the packets the BCM has finished with. */
 int bvp_refresh(struct bvp *v);
 
-/* false when the heartbeat hasn't moved for BVP_DEAD_US (over three
+/* The image doesn't beat inside a picture: one 640x480 key picture can
+   take longer than BVP_DEAD_US (a 5.5G, 2026-12-29: live images cut in
+   the middle of one), so dead_us says how long it may be quiet.
+   false when the heartbeat hasn't moved for BVP_DEAD_US (over three
    looks or more) or the image reports a fault on the LCD command word.
    Look often: the beat is 8 bits of a 1.024 ms count, so it comes round
    every 262 ms, and looks that far apart can see the same value on a

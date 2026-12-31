@@ -112,6 +112,60 @@ void stream_create(stream_t *stream,struct codec_api* ci)
     stream->eof=0;
 }
 
+/* c to the next chunk of packed[]. False: c is the last one. */
+bool m4a_next_chunk(const demux_res_t *demux_res, chunk_mark_t *c)
+{
+    const uint8_t *p = demux_res->packed + c->pos;
+    uint32_t v = 0, at = c->pos;
+    int shift = 0;
+
+    if (c->pos >= demux_res->packed_len)
+        return false;
+    do
+    {
+        v |= (uint32_t)(*p & 0x7f) << shift;
+        shift += 7;
+    } while (!(*p++ & 0x80));
+    c->pos = p - demux_res->packed;
+    c->sample += c->count;
+    c->offset += v >> 2;
+    c->count = v & 3;
+    if (!c->count)
+    {
+        const big_chunk_t *b = demux_res->big_chunks;
+        uint32_t i;
+
+        for (i = 0; i < demux_res->num_big_chunks; i++)
+            if (b[i].pos == at)
+                c->count = b[i].count;
+    }
+    return true;
+}
+
+/* The last chunk that starts at or before a sample, or (by_offset) a place
+ * in the file; the first one if none does */
+static void find_chunk(demux_res_t *demux_res, uint32_t want, bool by_offset)
+{
+    uint32_t lo = 0, hi = demux_res->num_marks;
+    chunk_mark_t c, next;
+
+    while (hi - lo > 1)
+    {
+        uint32_t mid = (lo + hi) / 2;
+        const chunk_mark_t *m = &demux_res->marks[mid];
+
+        if ((by_offset ? m->offset : m->sample) <= want)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    c = next = demux_res->marks[lo];
+    while (m4a_next_chunk(demux_res, &next)
+           && (by_offset ? next.offset : next.sample) <= want)
+        c = next;
+    demux_res->chunk = c;
+}
+
 /* Check if there is a dedicated byte position contained for the given frame.
  * Return this byte position in case of success or return -1. This allows to
  * skip empty samples.
@@ -122,6 +176,15 @@ void stream_create(stream_t *stream,struct codec_api* ci)
 int m4a_check_sample_offset(demux_res_t *demux_res, uint32_t frame, uint32_t *start)
 {
     uint32_t i = *start;
+
+    if (demux_res->packed)
+    {
+        while (demux_res->chunk.sample < frame)
+            if (!m4a_next_chunk(demux_res, &demux_res->chunk))
+                return -1;
+        return demux_res->chunk.sample == frame
+               ? (int)demux_res->chunk.offset : -1;
+    }
     for (;i < demux_res->num_lookup_table; ++i)
     {
         if (demux_res->lookup_table[i].sample > frame)
@@ -195,18 +258,28 @@ unsigned int m4a_seek(demux_res_t* demux_res, stream_t* stream,
         sound_sample_i += time_var;
     }
 
-    /* Find the chunk after 'sample_i'. */
-    for (chunk = 1; chunk < demux_res->num_lookup_table; ++chunk)
+    if (demux_res->packed)
     {
-        if (tco_tab[chunk].sample > sample_i)
-            break;
+        find_chunk(demux_res, sample_i, false);
+        chunk = 0;
+        chunk_first_sample = demux_res->chunk.sample;
+        offset = demux_res->chunk.offset;
     }
+    else
+    {
+        /* Find the chunk after 'sample_i'. */
+        for (chunk = 1; chunk < demux_res->num_lookup_table; ++chunk)
+        {
+            if (tco_tab[chunk].sample > sample_i)
+                break;
+        }
 
-    /* The preceding chunk is the one that contains 'sample_i'. */
-    chunk--;
+        /* The preceding chunk is the one that contains 'sample_i'. */
+        chunk--;
+        chunk_first_sample = tco_tab[chunk].sample;
+        offset = tco_tab[chunk].offset;
+    }
     *lookup_table_idx = chunk;
-    chunk_first_sample = tco_tab[chunk].sample;
-    offset = tco_tab[chunk].offset;
 
     /* Compute the PCM sample number of the chunk's first sample
      * to get an accurate base for sound_sample_i. */
@@ -314,15 +387,25 @@ unsigned int m4a_seek_raw(demux_res_t* demux_res, stream_t* stream,
 
     /* We know the desired byte offset, search for the chunk right before.
      * Return the associated sample to this chunk as chunk_sample. */
-    for (i = 1; i < demux_res->num_lookup_table; ++i)
+    if (demux_res->packed)
     {
-        if (demux_res->lookup_table[i].offset > file_loc)
-            break;
+        find_chunk(demux_res, file_loc, true);
+        i = 0;
+        chunk_sample = demux_res->chunk.sample;
+        new_pos      = demux_res->chunk.offset;
     }
-    --i; /* We want the last chunk _before_ file_loc. */
+    else
+    {
+        for (i = 1; i < demux_res->num_lookup_table; ++i)
+        {
+            if (demux_res->lookup_table[i].offset > file_loc)
+                break;
+        }
+        --i; /* We want the last chunk _before_ file_loc. */
+        chunk_sample = demux_res->lookup_table[i].sample;
+        new_pos      = demux_res->lookup_table[i].offset;
+    }
     *lookup_table_idx = i;
-    chunk_sample = demux_res->lookup_table[i].sample;
-    new_pos      = demux_res->lookup_table[i].offset;
 
     /* Get sound sample offset. */
     i = 0;

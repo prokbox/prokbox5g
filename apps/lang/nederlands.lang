@@ -19352,15 +19352,15 @@
   user: core
   <source>
     *: none
-    ipodui: "Interface type: TeX Gyre Heros, used under the GUST Font License."
+    ipodui: "Interface type: Source Sans 3, used under the SIL Open Font License."
   </source>
   <dest>
     *: none
-    ipodui: "Lettertype van de interface: TeX Gyre Heros, gebruikt onder de GUST Font License."
+    ipodui: "Lettertype van de interface: Source Sans 3, gebruikt onder de SIL Open Font License."
   </dest>
   <voice>
     *: none
-    ipodui: "Lettertype van de interface: TeX Gyre Heros, gebruikt onder de GUST Font License."
+    ipodui: "Lettertype van de interface: Source Sans 3, gebruikt onder de SIL Open Font License."
   </voice>
 </phrase>
 <phrase>
@@ -19369,15 +19369,15 @@
   user: core
   <source>
     *: none
-    ipodui: "Extra symbols: DejaVu Sans, used under the Bitstream Vera Fonts licence."
+    ipodui: "Index letters: TeX Gyre Heros, used under the GUST Font License."
   </source>
   <dest>
     *: none
-    ipodui: "Extra symbolen: DejaVu Sans, gebruikt onder de licentie van de Bitstream Vera Fonts."
+    ipodui: "Letters bij snel bladeren: TeX Gyre Heros, gebruikt onder de GUST Font License."
   </dest>
   <voice>
     *: none
-    ipodui: "Extra symbolen: DejaVu Sans, gebruikt onder de licentie van de Bitstream Vera Fonts."
+    ipodui: "Letters bij snel bladeren: TeX Gyre Heros, gebruikt onder de GUST Font License."
   </voice>
 </phrase>
 <phrase>
@@ -28970,5 +28970,90 @@
   <voice>
     *: none
     ipodui: "Japanse, Koreaanse en Chinese tekens: Noto Sans CJK, gebruikt onder de SIL Open Font License."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_IPODUI_MUSIC_VIDEOS
+  desc: iPod UI shell, Videos menu row and Music Videos header
+  user: core
+  <source>
+    *: none
+    ipodui: "Music Videos"
+  </source>
+  <dest>
+    *: none
+    ipodui: "Muziekvideo's"
+  </dest>
+  <voice>
+    *: none
+    ipodui: "Muziekvideo's"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_IPODUI_NO_MUSIC_VIDEOS
+  desc: iPod UI shell, Music Videos list: the one row when there are none
+  user: core
+  <source>
+    *: none
+    ipodui: "No Music Videos"
+  </source>
+  <dest>
+    *: none
+    ipodui: "Geen muziekvideo's"
+  </dest>
+  <voice>
+    *: none
+    ipodui: "Geen muziekvideo's"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_IPODUI_USB_ASK
+  desc: iPod UI shell, USB screen: the question above the two ways to connect
+  user: core
+  <source>
+    *: none
+    ipodui: "Connect As"
+  </source>
+  <dest>
+    *: none
+    ipodui: "Verbind als"
+  </dest>
+  <voice>
+    *: none
+    ipodui: "Verbind als"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_IPODUI_USB_AS_DISK
+  desc: iPod UI shell, USB screen: connect as a disk
+  user: core
+  <source>
+    *: none
+    ipodui: "Disk"
+  </source>
+  <dest>
+    *: none
+    ipodui: "Schijf"
+  </dest>
+  <voice>
+    *: none
+    ipodui: "Schijf"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_IPODUI_USB_AS_SYNC
+  desc: iPod UI shell, USB screen: connect so that the computer syncs the library
+  user: core
+  <source>
+    *: none
+    ipodui: "Sync with Computer"
+  </source>
+  <dest>
+    *: none
+    ipodui: "Synchroniseer met computer"
+  </dest>
+  <voice>
+    *: none
+    ipodui: "Synchroniseer met computer"
   </voice>
 </phrase>

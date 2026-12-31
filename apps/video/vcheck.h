@@ -45,7 +45,7 @@
  *      band's clock and within the frame budget.
  * No image change: everything read is a word the merged image already
  * writes.  The picture is converted but never reaches the panel: a
- * full-panel overlay of the shell's own frame ("Preparing video...")
+ * full-panel overlay (the player's: plain black)
  * covers it (video.c picture_blit leaves an overlay's rows alone).
  *
  * The first band that passes, highest first, goes into the unit's token
@@ -260,9 +260,9 @@ struct vcheck_io
     int (*reboot)(void *ctx);
     void (*log)(void *ctx, const char *line);
     void *ctx;
-    /* the frame shown while the check runs (the shell's "Preparing
-       video..." screen: VCHECK_PANEL_W x VCHECK_PANEL_H RGB565, rows
-       pitch pixels apart), put over the picture; NULL: none */
+    /* the frame shown while the check runs (VCHECK_PANEL_W x
+       VCHECK_PANEL_H RGB565, rows pitch pixels apart; pitch 0: one row
+       for all), put over the picture; NULL: none */
     const uint16_t *screen;
     uint32_t pitch;
     uint16_t *scratch;      /* 512 halfwords, 4-aligned: the readback */

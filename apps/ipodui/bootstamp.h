@@ -61,7 +61,10 @@
  * BOOT_STAMP_WALK_EVERY-th boot walks regardless. */
 
 #define BOOT_STAMP_MAGIC        0x54534250u  /* "PBST" */
-#define BOOT_STAMP_VERSION      2u   /* P18: last_walk_rtc; a v1 stamp
+/* 3: the walk also gives titles to synced files listed by their file name
+ * (itdbname.h): an older stamp must not skip the one that does;
+ * 4: and drops the recorder's files (recpath.h) */
+#define BOOT_STAMP_VERSION      4u   /* P18: last_walk_rtc; a v1 stamp
                                          * reads as torn (one walk) */
 #define BOOT_STAMP_CLEAN        0x0001u      /* flags: a clean shutdown */
 #define BOOT_STAMP_WALK_EVERY   10           /* Q3: every 10th boot walks */

@@ -1,0 +1,31 @@
+# The main menu's slideshow rows (Music, Shuffle Songs) share one drift: a
+# newly highlighted one shows another cover than the last (ui_panel_row()),
+# and the row the user stays on keeps its own.
+#   SIM_BUILD=build/sim-ui scripts/shots.sh tests/ui/ipodui-panel-rows-fresh.script
+# needs: library
+# drift: live
+# trace: panelset driftrepeat
+# golden: skip
+# timeout: 90
+# logbetween: m1 m2 panel cover key=\w+ set=0 how=row
+# logbetween: m2 m3 panel cover key=\w+ set=0 how=row
+# logbetween: m3 m4 no panel cover key=\w+ set=0 how=row
+
+wait 1000
+bcm_drift off
+wait_db 30000
+sim_clock 15:04
+clock_format 24
+battery 100
+wait 2500
+ab_mark m1
+wheel +5 100        # "Shuffle Songs"
+wait 1500
+ab_mark m2
+wheel -5 100        # "Music"
+wait 1500
+ab_mark m3
+wait 3000
+ab_mark m4
+shot rest
+quit

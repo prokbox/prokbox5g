@@ -1055,8 +1055,14 @@ static volatile bool async_give_posted;
  * an AB book block 11,344, the viz overlay piece 8,240, menu states and
  * buflib's handle-table growth; the 58,368 B Now Playing block (made
  * once, on the first Now Playing) fits too. */
-#define AUDIO_SHELL_RESERVE (64*1024)
+#define AUDIO_SHELL_RESERVE (96*1024)   /* 64 KB, and a queue changed under
+                                         * the song (lib_queue_around()) */
 static size_t audio_res_left;
+
+size_t audio_shell_reserve(void)
+{
+    return audiobuf_handle > 0 ? audio_res_left : 0;
+}
 #endif
 #define AUDIO_BUFFER_RESERVE (256*1024)
 static size_t filebuflen;
@@ -2360,6 +2366,13 @@ static long st_step_ms(int k)
     if (!st_s[k] || !st_t[2])
         return -1;
     return (long)((st_s[k] - st_t[2]) / 1000);
+}
+
+/* A start asked for whose first sound isn't out yet (the library's walk
+ * leaves it the disk) */
+bool audio_starting(void)
+{
+    return st_on && st_now() - st_t[0] < 10*1000*1000;  /* not one given up */
 }
 
 void audio_start_trace_pcm(void)

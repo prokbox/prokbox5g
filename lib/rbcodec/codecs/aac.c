@@ -216,7 +216,9 @@ enum codec_status codec_run(void)
 
             // In files with gaps between chunks and reduced lookup_table we can't properly detect all gaps
             // in m4a_check_sample_offset.  So just ignore decode errors till next chunk present in lookup_table 
-            if (file_offset > 0)
+            // With every chunk known (packed, a long video) one bad frame is
+            // only skipped: the next chunk's place is right again.
+            if (file_offset > 0 && !demux_res.packed)
                 return CODEC_ERROR;
         }
 

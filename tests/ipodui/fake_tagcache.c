@@ -329,6 +329,11 @@ int fake_blocks_used(void)
 int fake_allocs;
 int fake_alloc_fail;                    /* the next N core_alloc()s fail */
 
+size_t audio_shell_reserve(void)
+{
+    return 0;
+}
+
 size_t core_allocatable(void)
 {
     return 64 * 1024 * 1024;
@@ -509,6 +514,12 @@ int playlist_shuffle(int seed, int start_index)
     (void)seed;
     fake_pl_shuffled = 1;
     return start_index < 0 ? 0 : start_index;
+}
+
+void playlist_keep_ipodui(int index)
+{
+    fake_pl_start = index;
+    fake_pl_elapsed = 0;
 }
 
 void playlist_start(int start_index, unsigned long elapsed,

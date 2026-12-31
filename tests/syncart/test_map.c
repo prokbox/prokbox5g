@@ -442,6 +442,46 @@ static void padded(void)
     free(rgb);
 }
 
+/* A slot given to a later picture while an older entry still names it (a
+ * real database, 2026-12-29): the older album has no synced cover (its
+ * embedded art is used), the later one keeps it; the same picture named
+ * twice (equal source sizes) stays with both. */
+static void given_away(void)
+{
+    static const struct fx_fmt fmt = { 1029, 200, 200 };
+    static const uint32_t src[4] = { 1000, 2000, 3000, 3000 };
+    static const uint32_t slot[4] = { 0, 0, 1, 1 };
+    struct lib l;
+    struct syncart_hdr st;
+    struct syncart_ent e;
+    struct fx_art aw;
+    FILE *f;
+    int rc;
+
+    lib_make(&l, 40, 0);
+    write_dbs(&l, 7000, 7000, "/iPod_Control/iTunes/iTunesDB", -1);
+    f = open_in("/iPod_Control/Artwork/ArtworkDB");
+    fx_art_begin(&aw, f, &fmt, 1, 100);
+    for (int i = 0; i < 4; i++)
+    {
+        uint32_t off = slot[i] * 80000u;
+
+        fx_art_add(&aw, 7000 + i * 10, src[i], &off, NULL);
+    }
+    fx_art_end(&aw);
+    fclose(f);
+    rc = build(&l, 1, 0, &st);
+    CHECK(rc == SYNCART_BUILT && st.n == 3
+          && !syncart_lookup(KEY(0), &e, NULL, 0),
+          "a slot given away is still the old album's cover (rc=%d n=%u)",
+          rc, st.n);
+    CHECK(syncart_lookup(KEY(1), &e, NULL, 0) && e.offset == 0,
+          "the slot's last picture lost it");
+    CHECK(syncart_lookup(KEY(2), &e, NULL, 0) && e.offset == 80000
+          && syncart_lookup(KEY(3), &e, NULL, 0) && e.offset == 80000,
+          "one picture named twice is not a conflict");
+}
+
 int main(int argc, char **argv)
 {
     static char before[1 << 16], after[1 << 16];
@@ -493,6 +533,11 @@ int main(int argc, char **argv)
               "outside Music found");
         CHECK(!syncart_synced("/iPod_Control/MusicX/a.mp3")
               && syncart_synced("/IPOD_CONTROL/music/F01/A.MP3")
+              && syncart_synced("/<HDD0>/iPod_Control/Music/F01/A.MP3")
+              && !syncart_synced("/<HDD0>/Music/A.MP3")
+              && !syncart_synced("/<HDD0")
+              && syncart_hash("/<HDD0>/iPod_Control/Music/F01/A.MP3")
+                 == syncart_hash("/iPod_Control/Music/F01/a.mp3")
               && !syncart_synced("/ipod_control/music/pkb/x.mp3"),
               "synced path rule");
     }
@@ -610,6 +655,7 @@ int main(int argc, char **argv)
     CHECK(check(2) == SYNCART_STALE, "... until the library changes");
 
     padded();
+    given_away();
     printf("syncart map: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

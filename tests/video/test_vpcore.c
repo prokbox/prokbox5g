@@ -72,6 +72,7 @@ struct file
     uint32_t n;
     int64_t pts[MAXS];
     uint32_t crc[MAXS], len[MAXS];
+    uint32_t crc_nf[MAXS];      /* with the loop filter off (h264nf.h) */
     uint64_t off[MAXS];         /* the sample's bytes in the file */
     uint32_t raw[MAXS];
     bool key[MAXS];
@@ -172,6 +173,16 @@ static int load(const char *path)
         F.key[F.n] = s.key;
         F.len[F.n] = n;
         F.crc[F.n] = crc32(pkt, n);
+        {
+            struct h264nf nf;
+            long q;
+
+            h264nf_params(&nf, F.params, F.params_len);
+            for (q = 0; q + 4 < n; q++)
+                if (!pkt[q] && !pkt[q + 1] && !pkt[q + 2] && pkt[q + 3] == 1)
+                    h264nf_slice(&nf, pkt + q + 4, n - q - 4);
+            F.crc_nf[F.n] = crc32(pkt, n);
+        }
         F.n++;
     }
     F.frame_us = F.n > 1 ? F.pts[1] - F.pts[0] : 33333;
@@ -226,6 +237,8 @@ struct world
 };
 
 static struct world W;
+static struct vpc V;            /* (the scenarios' core, below) */
+static bool nf_ref;             /* the slices come with their filter off */
 
 static int64_t audio_now(void)
 {
@@ -275,7 +288,8 @@ static void present(void *ctx, const uint8_t *pkt, uint32_t len,
             len -= F.params_len;
         }
     }
-    if (k < 0 || len != F.len[k] || crc32(pkt, len) != F.crc[k])
+    if (k < 0 || len != F.len[k] ||
+        crc32(pkt, len) != (nf_ref ? F.crc_nf : F.crc)[k])
     {
         W.bad_bytes++;
     }
@@ -290,7 +304,7 @@ static void present(void *ctx, const uint8_t *pkt, uint32_t len,
     }
     W.shown++;
     err = audio_now() - pts_us;
-    if (W.want_first)
+    if (W.want_first && !V.drain)       /* (those out before the seek) */
     {
         W.want_first = false;
         W.first_err = err;      /* > 0: late */
@@ -627,6 +641,8 @@ static const struct vpc_source *srcp = &src0;
 static uint32_t tick_us = TICK_US;
 static bool honor_wait;         /* C5: advance by the player's own wait */
 static uint32_t ticks;
+static bool hard;               /* every seek and drop closes the session, as
+                                   after a refused FEED or a still */
 static struct vpc V;
 static int step;                /* the scenario hook's progress */
 static uint8_t vmem[VPC_MEM_SIZE + 8];
@@ -642,6 +658,7 @@ static int setup(void)
 
     now = 1000000;
     step = 0;
+    hard = false;
     memset(&W, 0, sizeof(W));
     W.speed = 100;
     W.playing = true;
@@ -671,6 +688,7 @@ static enum vpc_state run(uint32_t max_ms, hook_fn hook)
 
     W.settle_until = now + 300000;      /* the first status corrects */
     st = vpc_start(&V, audio_now());
+    nf_ref = V.nf_on;
     if (preroll)
     {
         /* vplayer_start's pre-roll: the audio starts now, from 0 */
@@ -684,6 +702,7 @@ static enum vpc_state run(uint32_t max_ms, hook_fn hook)
         now += honor_wait && wait ? wait * 1000 : tick_us;
         vbm_run(&M);
         ticks++;
+        V.anew |= hard;
         st = vpc_tick(&V, audio_now(), W.playing, W.display_on, &wait);
         if (st == VPC_DONE && M.q_rd == M.q_wr)
             break;
@@ -738,7 +757,8 @@ static void h_pause3(int64_t t)
 
 /* the shell's scrub bar while paused (dev34): up, kept through a seek's
    restart, then away */
-static uint16_t ovl_strip[320 * 24];
+static uint16_t ovl_strip[320 * 24], ovl_sent[320 * 24];
+static uint16_t ovl_keep[VPC_OVL_KEEP_PX];
 static uint32_t ovl_after_restart, ovl_bytes_ok, ovl_opens_before;
 
 static void h_overlay(int64_t t)
@@ -758,14 +778,17 @@ static void h_overlay(int64_t t)
     {
         step++;
         ovl_opens_before = M.opens;
+        memcpy(ovl_sent, ovl_strip, sizeof(ovl_strip));
+        if (V.ovl_keep)                 /* the shell draws the next one */
+            memset(ovl_strip, 0xA5, sizeof(ovl_strip) / 2);
         vpc_seek(&V, F.pts[F.n / 2]);   /* a scrub: the session restarts */
     }
     if (step == 2 && t >= 3000)
     {
         step++;
         ovl_after_restart = M.opens > ovl_opens_before ? M.ovl_wh : 0;
-        ovl_bytes_ok = !memcmp(sram + 0xE0000 + 2 * 200 * 320, ovl_strip,
-                               sizeof(ovl_strip));
+        ovl_bytes_ok = !memcmp(sram + 0xE0000 + 2 * 200 * 320, ovl_sent,
+                               sizeof(ovl_sent));
         vpc_overlay(&V, 0, 0, 0, 0, NULL, 0);
     }
 }
@@ -801,6 +824,7 @@ static void h_seek(int64_t t)
 
 /* to a picture well into a GOP: the key's way to it is hidden */
 static uint32_t seek_mid;
+static uint32_t far_seek_at, far_shown, far_wait;
 
 /* session 36c, stage 7's step 7: a seek into a GOP (MENU and back, a
    resume past the pictures), then the audio's clock stands still for
@@ -835,6 +859,235 @@ static void h_seek_mid(int64_t t)
         W.want_first = true;
         vpc_seek(&V, audio_now());
     }
+}
+
+/* a scrub every 4 s, each 7 s past a key (h_far: x264's 8.3 s GOPs) */
+static void h_far(int64_t t)
+{
+    static const int gop[4] = { 1, 3, 0, 2 };
+
+    if (step < 4 && t >= 2000 + 4000 * step)
+    {
+        uint32_t k, n = 0;
+
+        for (k = 0; k < F.n; k++)
+            if (F.key[k] && (int)n++ == gop[step])
+                break;
+        step++;
+        W.a_base = F.pts[k + 210 < F.n ? k + 210 : F.n - 1];
+        W.t_base = now;
+        W.settle_until = now + 300000;
+        far_seek_at = now;
+        far_shown = W.shown;
+        vpc_seek(&V, audio_now());
+    }
+    if (far_seek_at && W.shown > far_shown)
+    {
+        if (now - far_seek_at > far_wait)
+            far_wait = now - far_seek_at;
+        far_seek_at = 0;
+    }
+}
+
+/* the player's way with a user's seek (vplayer.c): the audio stands at the
+   place vpc_hold() names until vpc_hold_ready(), then starts 150 ms later
+   (its buffer filled again) */
+static struct
+{
+    int64_t to[6];              /* targets, ms */
+    int n, i;
+    uint32_t at, up, longest, held_max, shown0;
+    int64_t spot, off_max;
+    uint32_t moved;             /* pictures shown while held, past the first */
+} hs;
+
+static void h_hold(int64_t t)
+{
+    if (hs.spot >= 0)
+    {
+        if (!V.hold)            /* the audio on its way */
+        {
+            if (now >= hs.at)
+            {
+                W.a_base = hs.spot;
+                W.t_base = now;
+                W.playing = true;
+                W.settle_until = now + 500000;
+                hs.spot = -1;
+            }
+            return;
+        }
+        if (!hs.up && V.hold_up)
+            hs.up = now - hs.at;
+        if (!vpc_hold_ready(&V))
+            return;
+        if (W.shown > hs.shown0 + 1)
+            hs.moved += W.shown - hs.shown0 - 1;
+        if (hs.up > hs.longest)
+            hs.longest = hs.up;
+        if (!V.hold_up)
+            hs.longest = ~0u;
+        if (now - hs.at > hs.held_max)
+            hs.held_max = now - hs.at;
+        vpc_hold_end(&V);
+        hs.at = now + 150000;
+        return;
+    }
+    if (hs.i < hs.n && t >= 2000 + 5000 * hs.i)
+    {
+        int64_t want = hs.to[hs.i++] * 1000, d;
+
+        hs.spot = vpc_hold(&V, want, audio_now());
+        d = hs.spot > want ? hs.spot - want : want - hs.spot;
+        if (d > hs.off_max)
+            hs.off_max = d;
+        W.playing = false;
+        W.a_base = hs.spot;
+        W.settle_until = now + 10000000;
+        hs.at = now;
+        hs.up = 0;
+        hs.shown0 = W.shown + V.bvp.in_flight;
+    }
+}
+
+static void hold_keys(void)
+{
+    static const uint32_t us[] = { 12000, 25000, 40000, 70000 };
+    uint32_t i;
+
+    for (i = 0; i < ARRAYLEN(us); i++)
+    {
+        setup();
+        memset(&hs, 0, sizeof(hs));
+        hs.spot = -1;
+        hs.n = 5;
+        hs.to[0] = 15000;       /* on, back, a small step on, the start, */
+        hs.to[1] = 7000;        /* and on far */
+        hs.to[2] = 13000;
+        hs.to[3] = 0;
+        hs.to[4] = 23000;
+        M.decode_us = us[i];
+        V.hdr.width = 640;
+        V.hdr.height = 480;
+        run(60000, h_hold);
+        report("hold");
+        printf("     %u us a picture: up within %u ms, held %u ms at most, "
+               "%lld ms from the target at most, %u more pictures while "
+               "held, hidden late %u, dropped GOPs %u\n", us[i],
+               hs.longest / 1000, hs.held_max / 1000,
+               (long long)hs.off_max / 1000, hs.moved,
+               V.eng.stats.hidden_late, V.eng.stats.dropped_gops);
+        check(hs.i == 5 && hs.spot < 0 && hs.longest < 700000 &&
+              hs.held_max < 1000000 && hs.moved == 0 &&
+              hs.off_max <= 8400000 && M.opens == 1 && W.bad_bytes == 0 &&
+              M.fifo_errors == 0 && V.stats.stills == 0,
+              "hold: one picture soon, the sound after it, in one session");
+        check(us[i] > 30000 || (V.eng.stats.dropped_gops == 0 &&
+                                W.err_max <= 3 * frame()),
+              "hold: a stream decoded in time stays in sync after");
+        vpc_stop(&V);
+    }
+}
+
+/* seeks one soon after the other, some before the last one's picture or
+   its sound: every one gets its picture */
+static struct { uint32_t next, i, ended, worst, none; int64_t spot; } hq;
+
+static void h_quick(int64_t t)
+{
+    static const int32_t to[] = { 12500, 6100, 2100, 8100, 12140, 6140,
+                                  12140, 12140, 12200, 300, 0, 20000 };
+    static const uint16_t gap[] = { 30, 80, 130, 200, 370, 600, 900 };
+
+    (void)t;
+    if (V.hold && vpc_hold_ready(&V))
+    {
+        if (!V.hold_up || M.shown_pts < hq.spot - 2 * frame() ||
+            M.shown_pts > hq.spot + 2 * frame())
+            hq.none++;
+        if (now - V.hold_at > hq.worst)
+            hq.worst = now - V.hold_at;
+        vpc_hold_end(&V);
+        W.a_base = hq.spot;
+        W.t_base = now;
+        W.playing = true;
+        hq.ended++;
+    }
+    if (now >= hq.next && hq.i < 84)
+    {
+        hq.spot = vpc_hold(&V, (int64_t)to[hq.i % 12] * 1000, audio_now());
+        W.playing = false;
+        W.a_base = hq.spot;
+        hq.next = now + gap[hq.i % 7] * 1000;
+        hq.i++;
+    }
+}
+
+static void hold_quick(void)
+{
+    static const uint32_t us[] = { 11000, 40000, 70000, 11000, 40000 };
+    uint32_t i;
+
+    for (i = 0; i < ARRAYLEN(us); i++)
+    {
+        setup();
+        M.lag_one = i >= 3;     /* a picture up at the next packet only */
+        memset(&hq, 0, sizeof(hq));
+        hq.next = 1500000;
+        M.decode_us = us[i];
+        V.hdr.width = 640;
+        V.hdr.height = 480;
+        run(45000, h_quick);
+        printf("     %u us a picture: %u seeks, %u ended, the longest %u ms, "
+               "%u without a picture, opens %u\n", us[i], hq.i, hq.ended,
+               hq.worst / 1000, hq.none, M.opens);
+        check(hq.i == 84 && !V.hold && hq.none == 0 && hq.worst < 1500000,
+              "hold: quick seeks, every one with its picture");
+        vpc_stop(&V);
+    }
+}
+
+/* --far FILE: films decoded slower than real time, keys 8.3 s apart (a
+   5.5G, 2026-12-29: every scrub ended in "still", three restarts from the
+   same key, reloads, and the video given up) */
+static int far_keys(const char *path)
+{
+    static const uint32_t us[] = { 25000, 40000, 70000, 100000 };
+    uint32_t i;
+
+    if (load(path) < 0)
+    {
+        printf("FAIL loading %s\n", path);
+        return 1;
+    }
+    for (i = 0; i < ARRAYLEN(us); i++)
+    {
+        enum vpc_state st;
+
+        setup();
+        far_wait = far_seek_at = 0;
+        M.decode_us = us[i];
+        V.hdr.width = 640;
+        V.hdr.height = 480;
+        V.eng.drop_late_us = VP_DROP_LATE_BIG_US;
+        st = run(60000, h_far);
+        report("far keys");
+        printf("     %u us a picture: longest wait after a scrub %u ms, "
+               "stills %u, reloads %u, dropped GOPs %u, why %d\n", us[i],
+               far_wait / 1000, V.stats.stills, V.stats.reloads,
+               V.eng.stats.dropped_gops, V.fail_why);
+        check(st == VPC_DONE && V.stats.stills == 0 &&
+              V.stats.reloads == 0 && W.bad_bytes == 0 &&
+              W.params_missing == 0 && M.fifo_errors == 0,
+              "far keys: scrubs in a slow film end no session");
+        check(far_wait && far_wait < 1500000,
+              "far keys: a picture soon after each scrub");
+        vpc_stop(&V);
+    }
+    hold_keys();
+    hold_quick();
+    printf("vpcore (far keys): %d failures\n", fails);
+    return fails ? 1 : 0;
 }
 
 static void h_dark(int64_t t)
@@ -906,6 +1159,20 @@ static void h_bad(int64_t t)
         M.band = 0;             /* clock.c xtal_off */
         M.mhz = 0;
     }
+}
+
+/* every picture fails while the image is the first (or any) one */
+static bool garble_always;
+static void h_garble(int64_t t)
+{
+    (void)t;
+    M.st_errors = garble_always || M.boots == 1 ? M.decoded : 0;
+}
+
+static void h_damaged(int64_t t)
+{
+    (void)t;
+    M.st_errors = M.decoded / 10;
 }
 
 static int dies;
@@ -1099,6 +1366,8 @@ int main(int argc, char **argv)
     sram = calloc(1, VBM_SRAM_SIZE);
     sdram = calloc(1, VBM_SDRAM_SIZE);
     mscratch = calloc(1, VBM_SCRATCH);
+    if (argc > 2 && !strcmp(argv[1], "--far"))
+        return far_keys(argv[2]);
     if (argc < 2 || load(argv[1]) < 0)
     {
         printf("FAIL loading %s\n", argc > 1 ? argv[1] : "(no file)");
@@ -1279,19 +1548,32 @@ int main(int argc, char **argv)
     st = run(30000, h_pause_jump);
     report("resume past a key");
     check(st == VPC_DONE && V.eng.stats.dropped_gops == 0 &&
-          V.stats.restarts == 1 && W.err_max <= 2 * frame() &&
-          W.bad_bytes == 0,
+          V.stats.restarts == 0 && V.stats.soft == 1 && M.opens == 1 &&
+          W.err_max <= 2 * frame() && W.bad_bytes == 0,
           "resume past a key: one seek, no GOP dropped, in sync");
     vpc_stop(&V);
     jump_us = 300000;
 
     /* 2c. the shell's overlay over a paused picture (dev34) */
     setup();
+    hard = true;
     st = run(4000, h_overlay);
     check(M.overlays >= 3 && ovl_after_restart == (320u | 24u << 16) &&
           ovl_bytes_ok && M.ovl_wh == 0,
           "overlay: up while paused, put back after a restart's OPEN, "
           "the pixels byte for byte, then away");
+    vpc_stop(&V);
+
+    /* 2c2. with the player's copy, a strip half redrawn when the session
+       restarts does not reach the panel */
+    setup();
+    V.ovl_keep = ovl_keep;
+    hard = true;
+    st = run(4000, h_overlay);
+    check(M.overlays >= 3 && ovl_after_restart == (320u | 24u << 16) &&
+          ovl_bytes_ok && M.ovl_wh == 0,
+          "overlay: a restart puts the last whole strip up, not the half "
+          "drawn next one");
     vpc_stop(&V);
 
     /* 2d. stage 8b's PCM round trip (dev39): a block through the chip at
@@ -1456,27 +1738,71 @@ int main(int argc, char **argv)
           "(BVP_E_STILL)");
     vpc_stop(&V);
 
-    /* 4. slow decoding: GOP drops restart the session */
+    /* 3b. a big picture that takes longer than BVP_DEAD_US, with no beat
+       inside it: the live image is not reloaded; a small one's is */
+    {
+        int big;
+
+        for (big = 0; big < 2; big++)
+        {
+            setup();
+            M.key_us = 400000;
+            run(10, NULL);
+            V.hdr.width = big ? 640 : 320;
+            st = run(60000, NULL);
+            report(big ? "long pictures, 640" : "long pictures, 320");
+            check(big ? st == VPC_DONE && V.stats.recoveries == 0 &&
+                            W.shown > 0 && W.bad_bytes == 0
+                      : V.stats.recoveries > 0,
+                  big ? "long pictures: a live image is not cut above 320"
+                      : "long pictures: at 320 silence is still a loss");
+            vpc_stop(&V);
+        }
+    }
+
+    /* 3c. late key pictures, caught up with in time, drop nothing above
+       320 */
+    setup();
+    M.key_us = 260000;
+    M.decode_us = 15000;
+    run(10, NULL);
+    V.hdr.width = 640;
+    V.eng.drop_late_us = VP_DROP_LATE_BIG_US;
+    st = run(60000, NULL);
+    report("heavy keys, 640");
+    check(st == VPC_DONE && V.eng.stats.dropped_gops == 0 &&
+          V.stats.recoveries == 0 && W.bad_bytes == 0,
+          "heavy keys: caught up with, no GOP dropped");
+    vpc_stop(&V);
+
+    /* 4. slow decoding: GOPs dropped, all in one session (an OPEN's first
+       picture clears a panel with borders: a flash a drop) */
     setup();
     M.decode_us = 50000;
     st = run(60000, NULL);
     report("slow");
     check(st == VPC_DONE && W.bad_bytes == 0 && W.params_missing == 0 &&
           M.fifo_errors == 0 && V.eng.stats.dropped_gops > 0 &&
-          V.stats.restarts > 0 && W.shown < F.n, "slow: GOPs dropped through restarts, no FIFO "
+          V.stats.restarts == 0 && V.stats.soft > 0 && M.opens == 1 &&
+          W.shown < F.n, "slow: GOPs dropped inside the session, no FIFO "
           "order errors, every packet intact");
     vpc_stop(&V);
 
     /* 4b. the 150 MHz gate: every OPEN, restarts included, carries
        HP_OPEN_FAST_CLOCK when the backend allows it, and none otherwise */
+    setup();
+    hard = true;
+    run(30000, h_seek);
+    vpc_stop(&V);
     check(M.opens > 1 && M.fast_opens == 0,
           "clock: without the 4b/4c flags no OPEN asks for 150 MHz");
     setup();
     fast = HP_OPEN_FAST_CLOCK;
+    hard = true;
     M.decode_us = 50000;
     vtrace_init(&trace, trace_rec, ARRAYLEN(trace_rec));
     tr = &trace;
-    st = run(60000, NULL);
+    st = run(60000, h_seek);
     tr = NULL;
     report("slow, 150 MHz");
     check(st == VPC_DONE && M.opens > 1 && M.fast_opens == M.opens,
@@ -1503,7 +1829,8 @@ int main(int argc, char **argv)
     M.nomem_fast = true;
     M.decode_us = 50000;
     V.sd_check = true;
-    st = run(60000, NULL);
+    hard = true;
+    st = run(60000, h_seek);
     report("SDRAM fails on PLL A");
     check(st == VPC_DONE && M.boots == 1 && M.opens > 1 &&
           M.fast_opens == 0 && (V.open_drop & HP_OPEN_FAST_CLOCK),
@@ -1757,13 +2084,57 @@ int main(int argc, char **argv)
     V.check_due = true;
     check_calls = check_rc = bad_n = 0;
     check_session = -1;
-    dies = 1;
+    dies = 2;                   /* the check's image is the first boot */
     st = run(30000, h_die);
     dies = 0;
     check(st == VPC_DONE && check_calls == 1 && check_session == 0 &&
           V.stats.recoveries == 1 && bad_n == 1 &&
           bad_why == VCHECK_BAD_FAULT,
           "check: once at the start, none at the reload; the loss reported");
+    vpc_stop(&V);
+    setup();
+    V.check_due = true;
+    check_calls = 0;
+    st = run(30000, NULL);
+    check(st == VPC_DONE && check_calls == 1 && M.boots == 2 &&
+          M.opens == 1 && V.stats.recoveries == 0 && W.bad_bytes == 0,
+          "check: the play gets a fresh image after it");
+    vpc_stop(&V);
+
+    /* the lines the SDRAM probe wrote seen as they were before (a 5.5G,
+       2026-12-30: two films of two garbled or refused): nothing of the
+       stream is in them */
+    setup();
+    M.old_line = true;
+    st = run(30000, NULL);
+    check(st == VPC_DONE && W.bad_bytes == 0 && M.boots == 1 &&
+          V.stats.recoveries == 0,
+          "an old first line: the stream starts past it");
+    vpc_stop(&V);
+    M.old_line = false;
+
+    /* every picture garbled (the check's leftovers, 2026-12-29): a fresh
+       image, once if that helps, twice at most; an error now and then is
+       the file's */
+    setup();
+    st = run(30000, h_garble);
+    report("garbled once");
+    check(st == VPC_DONE && V.garbles == 1 && M.boots == 2 &&
+          V.stats.recoveries == 0 && W.bad_bytes == 0,
+          "garbled: reloaded once, then clean to the end");
+    vpc_stop(&V);
+    setup();
+    garble_always = true;
+    st = run(30000, h_garble);
+    garble_always = false;
+    check(st == VPC_DONE && V.garbles == VPC_GARBLED_MAX && M.boots == 3,
+          "garbled for good: two reloads, then left to play");
+    vpc_stop(&V);
+    setup();
+    st = run(30000, h_damaged);
+    M.st_errors = 0;
+    check(st == VPC_DONE && V.garbles == 0 && M.boots == 1,
+          "a damaged file: no reload for an error in ten pictures");
     vpc_stop(&V);
     setup();
     V.check_due = true;
@@ -2095,7 +2466,7 @@ int main(int argc, char **argv)
         check(M.band < VCLK_TOP && M.band > 0 && V.gov.band == M.band,
               "vclk restart: a lower band before");
         r0 = V.stats.restarts;
-        V.ops.skip(V.ops.ctx, V.eng.posted);    /* as a dropped GOP */
+        V.resync = V.anew = true;       /* as after a refused FEED */
         for (i = 0; i < 50 && V.stats.restarts == r0; i++)
         {
             now += tick_us;

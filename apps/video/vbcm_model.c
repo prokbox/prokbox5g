@@ -129,8 +129,12 @@ static bool in_flight(struct vbm *m, uint32_t off, uint32_t len,
 
 static void publish_state(struct vbm *m)
 {
-    uint32_t beat = (m->now_us() >> 10) & 0xFF;
+    uint32_t now = m->now_us(), beat;
 
+    if (m->key_us && (int32_t)(now - m->quiet_from) > 0 &&
+        (int32_t)(m->quiet_to - now) > 0)
+        now = m->quiet_from;
+    beat = (now >> 10) & 0xFF;
     SET(HP_STATE, HP_ENC(beat << 8 | m->state));
 }
 
@@ -143,6 +147,19 @@ void vbm_boot(struct vbm *m)
     m->pend_n = 0;              /* SDRAM's contents are gone anyway */
     m->boots++;
     m->sdram_up = false;        /* the fresh image brings it up at OPEN */
+    if (m->old_line)
+    {
+        static const uint8_t probe[2][4] = { { 0x78, 0x56, 0x34, 0x12 },
+                                             { 0x21, 0x43, 0x65, 0x87 } };
+        int i;
+
+        for (i = 0; i < 2; i++)
+        {
+            memcpy(m->line[i], m->sdram + 0x200 * i, 32);
+            memcpy(m->line[i], probe[i], 4);
+            m->line_held[i] = true;
+        }
+    }
     m->cmd_rd = m->evt_wr = 0;
     m->session = m->own_display = 0;
     m->q_rd = m->q_wr = 0;
@@ -206,12 +223,20 @@ static void reply(struct vbm *m, uint32_t op, uint32_t tag, uint32_t st,
 
 static void present(struct vbm *m, const struct vbm_pkt *p)
 {
-    uint32_t first = p->len, off = p->off % FIFO_SIZE;
+    uint32_t first = p->len, off = p->off % FIFO_SIZE, i;
 
     if (off + first > FIFO_SIZE)
         first = FIFO_SIZE - off;
     memcpy(m->scratch, m->sdram + off, first);
     memcpy(m->scratch + first, m->sdram, p->len - first);
+    for (i = 0; i < 2; i++)     /* packets start on a line */
+        if (m->line_held[i] && off <= 0x200 * i && off + p->len > 0x200 * i)
+        {
+            uint32_t at = 0x200 * i - off, k = p->len - at;
+
+            memcpy(m->scratch + at, m->line[i], k < 32 ? k : 32);
+            m->line_held[i] = false;
+        }
     if (p->flags & HP_FEED_HIDE)
     {
         /* decoded, never shown (the image's present() returns early;
@@ -304,7 +329,7 @@ void vbm_run(struct vbm *m)
             m->stale_feeds++;
             SET(0x1C4, 0x0F000000u | ((m->q_rd + 1) & 0xFFFFFF));
         }
-        else
+        else if (p->len >= 4)       /* less holds no start code: unread */
         {
             m->decoded++;
             present(m, p);
@@ -312,7 +337,7 @@ void vbm_run(struct vbm *m)
         m->fifo_rd = (m->fifo_rd + ((p->len + 63) >> 6)) & 0xFFFF;
         SET(HP_FIFO_RD, HP_ENC(m->fifo_rd));
         m->q_rd++;
-        m->total_packets++;
+        m->total_packets += p->len >= 4;
         if (p->flags & HP_FEED_EOS)
         {
             uint32_t ev[3] = { m->session, (uint32_t)p->pts_us,
@@ -438,7 +463,7 @@ static void cmd(struct vbm *m, uint32_t op, uint32_t tag, const uint32_t *a,
             reply(m, op, tag, n < 6 ? HP_E_INVAL : HP_E_NOSESSION, 0, 0);
             return;
         }
-        m->feeds++;
+        m->feeds += a[2] >= 4;      /* not the lead byte (bvp_lead) */
         if (m->stall_after && m->feeds == m->stall_after)
             m->stall_left = m->stall_n;
         if (m->tear_after && m->feeds == m->tear_after)
@@ -469,7 +494,7 @@ static void cmd(struct vbm *m, uint32_t op, uint32_t tag, const uint32_t *a,
             return;
         }
         if (m->q_wr - m->q_rd >= VBM_QUEUE ||
-            (m->busy_at && m->feeds == m->busy_at))
+            (m->busy_at && m->feeds == m->busy_at && a[2] >= 4))
         {
             m->errors++;
             m->busy_refusals++;
@@ -492,13 +517,21 @@ static void cmd(struct vbm *m, uint32_t op, uint32_t tag, const uint32_t *a,
             uint32_t start = (int32_t)(now - m->last_done) > 0 ? now
                                                                : m->last_done;
 
-            m->last_done = start + vbm_decode_us(m);
-            m->vclk_busy += vbm_decode_us(m);
+            uint32_t us = a[2] >= 4 ? vbm_decode_us(m) : 0;
+
+            if (m->key_us && (a[5] & HP_FEED_KEY))
+            {
+                us = m->key_us;
+                m->quiet_from = start;
+                m->quiet_to = start + us;
+            }
+            m->last_done = start + us;
+            m->vclk_busy += us;
             m->q[m->q_wr % VBM_QUEUE].done_at = m->last_done;
         }
         m->q_wr++;
         m->fifo_next = ((a[1] + a[2] + 63) & ~63u) % FIFO_SIZE;
-        m->packets++;
+        m->packets += a[2] >= 4;
         m->bytes += a[2];
         m->state = HP_ST_PLAYING;
         if (a[5] & HP_FEED_ACK)

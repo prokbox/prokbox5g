@@ -200,9 +200,11 @@ ipodui/modules/alarms_mod.c
 ipodui/screens/alarms.c
 #endif
 ipodui/artblur.c
+ipodui/artshrink.c
 ipodui/artcache.c
 /* #225 S3: covers from the stock firmware's cover database (read only) */
 ipodui/syncart.c
+ipodui/itdbname.c
 ipodui/artdb_core.c
 ipodui/rowart.c
 ipodui/nav_core.c
@@ -234,6 +236,7 @@ ipodui/dbqueue_core.c
 ipodui/shuffle_core.c
 ipodui/lib_shuffle_rec.c
 ipodui/usbscreen.c
+ipodui/usbident.c
 ipodui/updscreen.c
 ipodui/uilog.c
 #ifdef HAVE_IPOD_UI_DEVMODE    /* a release links nothing of it (fw-ship byte for byte) */
@@ -315,6 +318,7 @@ video/mp4demux.c
 video/vix.c
 video/vix_file.c
 video/vplay.c
+video/h264nf.c
 video/bcmvp.c
 video/vpcore.c
 video/vclk.c

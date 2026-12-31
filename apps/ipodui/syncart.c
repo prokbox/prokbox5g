@@ -77,10 +77,24 @@ static void full(char *buf, size_t len, const char *path)
     snprintf(buf, len, "%s%s", syncart_root, path);
 }
 
+/* The song database's own paths may carry the volume ("/<HDD0>/iPod_Control/
+ * ..."); the sync databases' never do */
+static const char *skip_volume(const char *path)
+{
+    const char *p = path;
+
+    if (p[0] != '/' || p[1] != '<')
+        return path;
+    while (*p && *p != '>')
+        p++;
+    return p[0] == '>' && p[1] == '/' ? p + 1 : path;
+}
+
 uint64_t syncart_hash(const char *path)
 {
     uint64_t h = 0xcbf29ce484222325ull;
 
+    path = skip_volume(path);
     for (; *path; path++)
     {
         unsigned char c = *path;
@@ -111,6 +125,7 @@ static bool prefix_ci(const char *s, const char *p)
 
 bool syncart_synced(const char *path)
 {
+    path = skip_volume(path);
     return prefix_ci(path, AFB_MUSIC_DIR "/")
            && !prefix_ci(path, AFB_LINK_DIR "/");
 }
@@ -259,7 +274,7 @@ int syncart_check(uint32_t lib_commit, void *scratch, size_t len)
 }
 
 /* -- the build ------------------------------------------------------------ */
-struct bent {                           /* 40 B, the build's form */
+struct bent {                           /* 48 B, the build's form */
     uint64_t path_hash;                 /* the join with the song database */
     uint64_t key;                       /* the album's art key */
     uint64_t dbid;                      /* 0: no song found */
@@ -268,6 +283,7 @@ struct bent {                           /* 40 B, the build's form */
     uint8_t  file;                      /* 0xff: no image */
     uint8_t  rsv;
     int16_t  pad_v, pad_h;
+    uint32_t img_id, src_size;          /* the picture it says is there */
 };
 
 struct win {
@@ -478,12 +494,64 @@ static int img_cb(void *ctx, const struct artdb_img *im)
         e->slot_h = im->slot_h;
         e->pad_v = im->pad_v;
         e->pad_h = im->pad_h;
+        e->img_id = im->img_id;
+        e->src_size = im->src_size;
     }
     return 0;
 }
 
+static int cmp_place(const void *a, const void *b)
+{
+    const struct bent *x = a, *y = b;
+
+    if (x->file != y->file)
+        return x->file < y->file ? -1 : 1;
+    return x->offset < y->offset ? -1 : x->offset > y->offset;
+}
+
+/* The sync app gives a slot to a new picture and may leave the old one's
+ * entry naming it too (a real database, 2026-12-29: 8 of the 200 px slots
+ * named by 2 to 4 different pictures; a song's cover was a frame of a video
+ * synced later).  The slot holds the last one's pixels: the older entries
+ * are marked (rsv), and their albums use the embedded art.  The entries are
+ * in cmp_place() order. */
+static int owner_cb(void *ctx, const struct artdb_img *im)
+{
+    struct build *b = ctx;
+    int lo = 0, hi = b->n;
+    uint32_t f;
+
+    if ((++b->images & 255) == 0 && b->pace && !b->pace())
+    {
+        b->stopped = true;
+        return ARTDB_E_STOP;
+    }
+    for (f = 0; f < b->nfile && strcmp(b->files[f], im->file); f++)
+        ;
+    if (f == b->nfile)
+        return 0;
+    while (lo < hi)
+    {
+        int mid = (lo + hi) / 2;
+        const struct bent *e = &b->e[mid];
+
+        if (e->file < f || (e->file == f && e->offset < im->offset))
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (; lo < b->n && b->e[lo].file == f && b->e[lo].offset == im->offset;
+         lo++)
+        if (im->img_id > b->e[lo].img_id
+            && im->src_size != b->e[lo].src_size)
+            b->e[lo].rsv = 1;
+    return 0;
+}
+
+enum { S_SONGS, S_IMAGES, S_OWNERS };
+
 static int stream(const char *path, uint8_t *winbuf, struct build *b,
-                  bool songs)
+                  int what)
 {
     char p[PATH_MAX_];
     struct win w = { .buf = winbuf };
@@ -498,10 +566,11 @@ static int stream(const char *path, uint8_t *winbuf, struct build *b,
     len = lseek(w.fd, 0, SEEK_END);
     if (len < 0 || len > 0x7fffffffL)
         rc = ARTDB_E_IO;
-    else if (songs)
+    else if (what == S_SONGS)
         rc = artdb_songs(&in, (uint32_t)len, song_cb, b);
     else
-        rc = artdb_read(&in, (uint32_t)len, img_cb, b, NULL);
+        rc = artdb_read(&in, (uint32_t)len,
+                        what == S_IMAGES ? img_cb : owner_cb, b, NULL);
     close(w.fd);
     return rc;
 }
@@ -620,17 +689,18 @@ int syncart_build(uint32_t lib_commit, int n,
         {
             b->e[m].dbid = 0;
             b->e[m].file = 0xff;
+            b->e[m].rsv = 0;
         }
         b->images = b->matched = b->songs = 0;
         b->nfile = 0;
         qsort(b->e, b->n, sizeof(*b->e), cmp_hash);
-        r = stream(song_dbs[i], winbuf, b, true);
+        r = stream(song_dbs[i], winbuf, b, S_SONGS);
         if (b->stopped)
             return SYNCART_STOPPED;
         if (r < 0)
             continue;                   /* unreadable: the next one */
         qsort(b->e, b->n, sizeof(*b->e), cmp_dbid);
-        r = stream(ARTDB_FILE, winbuf, b, false);
+        r = stream(ARTDB_FILE, winbuf, b, S_IMAGES);
         if (b->stopped)
             return SYNCART_STOPPED;
         if (r == ARTDB_E_IO)
@@ -648,6 +718,15 @@ int syncart_build(uint32_t lib_commit, int n,
         if (b->images && 2 * (uint64_t)b->matched >= b->images)
         {
             which = i;
+            qsort(b->e, b->n, sizeof(*b->e), cmp_place);
+            r = stream(ARTDB_FILE, winbuf, b, S_OWNERS);
+            if (b->stopped)
+                return SYNCART_STOPPED;
+            if (r < 0)
+                return SYNCART_ERR;     /* it read well just now */
+            for (m = 0; m < b->n; m++)
+                if (b->e[m].rsv)
+                    b->e[m].file = 0xff;
             break;
         }
     }

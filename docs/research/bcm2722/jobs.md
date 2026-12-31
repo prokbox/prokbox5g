@@ -175,7 +175,7 @@ The CPU renders a long title's label once (F2) and uploads it into a `J_CLS_STRI
 
 **What F2 does** (`apps/ipodui/list.c` `ui_list_tick`/`mq_step`; Now Playing's `marquee_step` is the same rule):
 - the selection settles; the label rests for `MQ_DELAY` (1 s);
-- then `mq_x` grows by `MQ_STEP_PX` (2 px) every `MQ_STEP_TICKS` (50 ms);
+- then `mq_x` grows by `MQ_STEP_PX` (1 px) every `MQ_STEP_TICKS` (30 ms; 2 px every 50 ms until 2026-12-30: the letters' stems showed twice on the panel. The figures below, and the costs, are for 2 px and 50 ms);
 - when `mq_x` reaches the lap L (the label's width + `MQ_GAP`, 40 px), it goes back to 0 and rests for `MQ_PAUSE` (1 s), then steps again;
 - at rest (`mq_x` 0) the list shows its row as drawn, the label ellipsized; Now Playing shows the title's head (offset 0 of its strip).
 

@@ -1,0 +1,38 @@
+# The Now Playing row for an album no panel set holds: Now Playing's own
+# card, its slant taken out, stands in at once (never the 55 px thumbnail,
+# never plain).
+#   SIM_BUILD=build/sim-ui scripts/shots.sh tests/ui/ipodui-np-card-panel.script
+# env: IPODUI_NP_NO_PANEL=card
+# needs: library
+# needs: np
+# golden: skip
+# timeout: 120
+# logbetween: m1 m2 panel nowplaying card key=
+# logbetween: m1 m2 no panel nowplaying art key=
+
+wait 1000
+wait_db 30000
+sim_clock 15:04
+clock_format 24
+battery 100
+repeat one
+mkdir /NPCard
+copy ../../build/np-fixtures/art_169.mp3 /NPCard/art_169.mp3
+update_db_wait_change 60000
+art_wait 120000
+play_files /NPCard/art_169.mp3
+wait 1000
+np_pin 3000 50
+key SELECT          # Music (the menu re-reads "Now Playing" after a push/pop)
+wait 700
+key MENU
+wait 700
+ab_mark m1
+disk_active 5000
+wheel +10 100       # Now Playing
+wait 2500
+ab_mark m2
+shot card
+audio_stop
+rm_file /NPCard/art_169.mp3     # leave the shared disk as primed
+quit

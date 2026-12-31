@@ -43,6 +43,8 @@ build/xlate/pf_test
 build/xlate/ra_test
 cc -w -I. tests/usb/bot_test.c -o build/xlate/bot_test
 build/xlate/bot_test
+cc -Wall -Wextra -I. tests/usb/ident_test.c -o build/xlate/ident_test
+build/xlate/ident_test
 cc -Wall -Wextra -I. tests/usb/reset_test.c -o build/xlate/reset_test
 build/xlate/reset_test
 cc -Wall -Wextra -I. tests/usb/arc_fix_test.c -o build/xlate/arc_fix_test

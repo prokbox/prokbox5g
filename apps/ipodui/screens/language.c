@@ -34,13 +34,13 @@
  * (UI_ARENA_B_SETTING), so opening it never allocates while audio plays
  * or is paused. Choosing another language stops playback first and then
  * allocates with nothing playing (#487, lang_apply()'s settle step): its
- * strings' block (under 40 KB), the CJK glyph tier and pin.
+ * strings' block (under 50 KB), the CJK glyph tier and pin.
  *
  * Language lists the shell's languages, each by its own name (English,
- * Deutsch, Nederlands; P20; 日本語, #266, when the CJK fonts loaded). SELECT on another one stops playback,
- * loads it (lang_core_switch(), on the back end in a split build) and
- * returns to the main menu, as the 7G does; the current one just leaves
- * the list.
+ * Deutsch, Nederlands; P20; Українська; 日本語, #266, when the CJK fonts
+ * loaded). SELECT on another one stops playback, loads it
+ * (lang_core_switch(), on the back end in a split build) and returns to
+ * the main menu, as the 7G does; the current one just leaves the list.
  * After Reset Settings the same list shows once more and SELECT then
  * lands on the main menu (COMP-7). */
 
@@ -221,6 +221,9 @@ static const struct {
     { "",           "English"    },
     { "deutsch",    "Deutsch"    },
     { "nederlands", "Nederlands" },
+    { "ukrainian",                      /* Українська */
+      "\xd0\xa3\xd0\xba\xd1\x80\xd0\xb0\xd1\x97\xd0\xbd\xd1\x81"
+      "\xd1\x8c\xd0\xba\xd0\xb0" },
     { "japanese",   "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e" }, /* 日本語 (#266) */
 };
 

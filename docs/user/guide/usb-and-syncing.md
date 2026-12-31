@@ -29,6 +29,27 @@ After you unplug, the player notices the new files and updates its lists. A smal
 
 New cover pictures appear a little after the songs do.
 
+## Let the computer sync the player
+
+This is optional, and tried so far on one 5.5G with macOS only. The player can answer the computer as it did under its original software, so that the Finder syncs songs, playlists, covers and star ratings to it. For that it needs its own description, which you read from it once:
+
+1. Start the player in its original Disk Mode and connect it to a Mac.
+2. In a copy of the source code, run these. The first one builds the reader, which only reads:
+
+   ```sh
+   cc tools/usbident/ipod_id.c -o ipod_id -framework IOKit -framework CoreFoundation
+   mkdir ident && ./ipod_id ident
+   python3 tools/usbident/pack.py ident usbident.dat
+   ```
+
+3. Copy `usbident.dat` into the `.rockbox` folder on the player and restart it.
+
+From then on the player asks **Connect As** when a computer is connected: **Sync with Computer** or **Disk**. Turn the wheel and press the centre button; after 10 seconds it chooses Sync. Until then it only charges. Without the file nothing changes: the player is a drive, as above.
+
+- The file holds your player's serial numbers. Keep it to yourself, and use it only on the player it came from.
+- If the computer offers to **restore** or **update** the player, refuse: a restore erases it.
+- A sync manages the `iPod_Control` folder. Keep the music you copy yourself outside it.
+
 ## Good habits
 
 - Always eject before unplugging. Pulling the cable early can leave a file half-copied.

@@ -156,6 +156,10 @@ bool ui_preview_reserve(void);
  * the old panel stays. The rest delay restarts at each call
  * (nav_sched_select()). */
 void ui_panel_select(const struct ui_preview_ops *ops, const void *item_arg);
+/* Before it, from the menus: the main menu's row (any pointer that is its
+ * own), NULL for every other menu. A row other than the last one starts
+ * its slideshow on another cover. */
+void ui_panel_row(const void *row);
 /* The top screen is a split leaf with draw_into_panel (screen_stack.h):
  * key the panel on it (rest NAV_REST_ICON). */
 void ui_panel_select_screen(struct ui_screen *s);

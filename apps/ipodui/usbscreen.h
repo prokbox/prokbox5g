@@ -59,6 +59,11 @@ struct ui_usb_state {
  * HID (L4): never calls get_hid_usb_action(); usb_hid is off by default
  * (hook H1b), and a developer who turns it on gets keys the shell ignores. */
 void ui_usb_screen_loop(bool early);
+/* SYS_USB_ASK: sync or disk. Stays until the storage is handed over, the
+ * cable is out or the time is up (usb.h), and returns the event it ended
+ * on (SYS_USB_CONNECTED with its data still the last one read, a power-off)
+ * or BUTTON_NONE. The caller redraws. */
+long ui_usb_choose(void);
 /* #266: load the USB screen's glyphs into the fonts' RAM caches; called
  * by apps/gui/usb_screen.c just before font_disable_all() */
 void ui_usb_prime_fonts(void);

@@ -438,9 +438,10 @@ USB_ARM_ENTRY static void usb_compose_all(usb_px *strip, int glyph)
 #include "hang_watch.h"             /* hang_suspend(): the session */
 #include "file.h"
 #include "dir.h"
+#include "usb.h"
+#include "misc.h"                   /* default_event_handler() */
 #if defined(HAVE_USB_STATS) && !defined(SIMULATOR)
 #include "ata.h"
-#include "usb.h"
 #include "usb_core.h"
 #include "usb_drv.h"
 #include "usb_storage_stats.h"
@@ -829,6 +830,7 @@ static void usb_log_irq(void)
     ui_log("usb", "irq rstreal=%lu rstfake=%lu addr=%lu mode=%lx",
            (unsigned long)d.rst_real, (unsigned long)d.rst_fake,
            (unsigned long)d.addr_set, (unsigned long)d.usbmode);
+    ui_log("usb", "irq cmd0=%lx", (unsigned long)d.usbcmd);
     ui_log("usb", "irq gap<.1s=%lu <1s=%lu <10s=%lu more=%lu td=%lu/%lu/%lu",
            (unsigned long)d.gaps[0], (unsigned long)d.gaps[1],
            (unsigned long)d.gaps[2], (unsigned long)d.gaps[3],
@@ -980,6 +982,128 @@ static void usb_log_stats(long secs)
     usb_log_irq();
 }
 #endif
+
+/* -- sync or disk ------------------------------------------------------- */
+
+#define ASK_ROW_X   40
+#define ASK_ROW_W   (LCD_WIDTH - 2 * ASK_ROW_X)
+#define ASK_ROW_H   30
+#define ASK_ROW_Y   98                  /* the first of the two */
+#define ASK_BAR_Y   184                 /* the time left, shrinking */
+#define ASK_BAR_H   4
+
+static void usb_ask_bar(int bar, bool push)
+{
+    ui_dark_body(ASK_BAR_Y, ASK_BAR_H);
+    lcd_set_foreground(LCD_WHITE);
+    lcd_set_drawmode(DRMODE_SOLID);
+    if (bar > 0)
+        lcd_fillrect((LCD_WIDTH - bar) / 2, ASK_BAR_Y, bar, ASK_BAR_H);
+    if (push)
+        ui_lcd_push("connect:bar", 0, ASK_BAR_Y, LCD_WIDTH, ASK_BAR_H);
+}
+
+static void usb_ask_draw(int sel, int bar)
+{
+    static const int rows[2] = { LANG_IPODUI_USB_AS_SYNC,
+                                 LANG_IPODUI_USB_AS_DISK };
+    struct usb_hdr hdr;
+    struct viewport vp;
+    int i;
+
+    usb_hdr_poll(&hdr, true, &i);
+    ui_dark_header(hdr.title, true);
+    ui_dark_body(USB_HDR_H, LCD_HEIGHT - USB_HDR_H);
+    memset(&vp, 0, sizeof(vp));
+    vp.width = LCD_WIDTH;
+    vp.height = LCD_HEIGHT;
+    vp.flags = VP_DEFAULT_FLAGS;
+    vp.drawmode = DRMODE_FG;
+    vp.font = ui_theme->font_ui;
+    lcd_set_viewport(&vp);
+    lcd_set_foreground(LCD_WHITE);
+    ui_paint_text_centre(LCD_WIDTH / 2, ASK_ROW_Y - 24, USB_TEXT_W,
+                         str(LANG_IPODUI_USB_ASK));
+    for (i = 0; i < 2; i++)
+    {
+        int y = ASK_ROW_Y + i * ASK_ROW_H;
+        if (i == sel)
+            ui_paint_selection(ASK_ROW_X, y, ASK_ROW_W, ASK_ROW_H);
+        lcd_set_foreground(LCD_WHITE);
+        ui_paint_text_centre(LCD_WIDTH / 2, y + ASK_ROW_H / 2 + 5,
+                             ASK_ROW_W - 12, str(rows[i]));
+    }
+    lcd_set_viewport(NULL);
+    usb_ask_bar(bar, false);
+    ui_lcd_push("connect:ask", 0, 0, LCD_WIDTH, LCD_HEIGHT);
+}
+
+/* the choice made: this long for the computer to take the disk */
+#define ASK_WAIT    (8 * HZ)
+
+long ui_usb_choose(void)
+{
+    int sel = 0, drawn = -1, bar;       /* sync */
+    long given = 0, btn;
+
+    if (!ui_shell_started() || usb_ask_left() < 0)
+        return BUTTON_NONE;
+    ui_fb_settle(0, 0, LCD_WIDTH, LCD_HEIGHT);
+    backlight_on();
+    UPDATE_TRACE("usb ask%s", "");
+    while (1)
+    {
+        long left = usb_ask_left();
+
+        if (!given && left <= 0)
+        {
+            if (left < 0 && !usb_inserted())
+                break;                  /* the cable is out */
+            sel = 0;                    /* moved to but not chosen */
+            if (left == 0)
+                usb_ask_answer(true);
+            given = current_tick | 1;
+            UPDATE_TRACE("usb ask timeout%s", "");
+        }
+        if (given && (!usb_inserted() ||
+                      TIME_AFTER(current_tick, given + ASK_WAIT)))
+            break;
+        bar = given ? 0 : ASK_ROW_W * left / USB_ASK_TICKS;
+        if (sel != drawn)
+            usb_ask_draw(sel, bar);
+        else
+            usb_ask_bar(bar, true);
+        drawn = sel;
+        btn = button_get_w_tmo(HZ / 5);
+        bcmjob_owner_event(btn);
+        if (btn == SYS_USB_CONNECTED || btn == SYS_POWEROFF ||
+            btn == SYS_REBOOT)
+            return btn;
+        if (btn & SYS_EVENT)
+        {
+            if (btn != SYS_TIMEOUT)
+                default_event_handler(btn);
+            continue;
+        }
+        if (given)
+            continue;
+        switch (btn & ~BUTTON_REPEAT)
+        {
+        case BUTTON_SCROLL_FWD:
+            sel = 1;
+            break;
+        case BUTTON_SCROLL_BACK:
+            sel = 0;
+            break;
+        case BUTTON_SELECT:
+            usb_ask_answer(sel == 0);
+            given = current_tick | 1;
+            ui_log("usb", "ask sync=%d", sel == 0);
+            break;
+        }
+    }
+    return BUTTON_NONE;
+}
 
 void ui_usb_screen_loop(bool early)
 {

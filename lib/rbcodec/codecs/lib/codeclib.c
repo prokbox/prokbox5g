@@ -72,6 +72,16 @@ void* codec_malloc(size_t size)
     return(x);
 }
 
+size_t codec_malloc_left(void)
+{
+    return mem_ptr < bufsize ? bufsize - mem_ptr : 0;
+}
+
+void codec_malloc_trim(void *ptr, size_t size)
+{
+    mem_ptr = MEM_ALIGN_UP((unsigned char *)ptr - mallocbuf + size);
+}
+
 void* codec_calloc(size_t nmemb, size_t size)
 {
     void* x;

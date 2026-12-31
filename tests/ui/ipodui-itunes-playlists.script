@@ -1,0 +1,33 @@
+# The playlists iTunes synced are listed with /Playlists' own, under their
+# full names, and play in their order (itdbname.h; the parser's own test is
+# tests/itdbpl).
+#   SIM_BUILD=build/sim-ui scripts/shots.sh tests/ui/ipodui-itunes-playlists.script
+# needs: library
+# needs: itunes
+# golden: skip
+# timeout: 90
+# log: synced playlists n=2
+
+wait 1000
+bcm_drift off
+wait_db 30000
+sim_clock 15:04
+clock_format 24
+battery 100
+wait 2000
+key SELECT          # Music
+wait 800
+key SELECT          # Playlists
+wait 800
+shot list           # On-The-Go, Accents & Symbols, Band: Deep Cuts, ...
+wheel +2 300
+wait 400
+key SELECT          # "Band: Deep Cuts": its first song, 1 of 3
+wait 2500
+shot plays
+key MENU
+wait 800
+wheel +4 300        # the last row: the Cyrillic name
+wait 400
+shot last
+quit

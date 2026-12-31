@@ -166,6 +166,7 @@ struct usb_drv_stats {
     uint32_t ev_n;                  /* resets seen; the first 8 kept */
     struct usb_drv_rst_event ev[USB_DRV_RST_EVENTS];
     uint32_t usbmode;               /* USBMODE as read back at init */
+    uint32_t usbcmd;                /* USBCMD as the reset left it */
     /* #81 bus experiment 1, read only, sampled at init while the core is
      * clocked: ARC SBUSCFG (0x090, may not exist: 0), BURSTSIZE (0x160),
      * TXFILLTUNING (0x164); PP CACHE_PRIORITY, DEV_TIMING1, XMB_RAM_CFG */

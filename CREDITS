@@ -18,15 +18,13 @@ Based on Rockbox (https://www.rockbox.org) and its contributors
   contributors and the authors named in those files.
 
 Fonts
+  Source Sans 3, (c) Adobe, with Reserved Font Name 'Source', under the
+  SIL Open Font License 1.1; shipped as "ShellSans" (apps/ipodui/fonts/,
+  licence text OFL-SHELLSANS.txt).
   TeX Gyre Heros, (c) the TeX Gyre project and GUST e-foundry, under the
-  GUST Font License (LPPL-based, free); shipped as "ShellSans"
-  (apps/ipodui/fonts/, licence text GUST-FONT-LICENSE.txt).
-  Ten glyphs Heros lacks (music notes, primes, thin space, a few Latin
-  letters) come from DejaVu Sans, (c) Bitstream, Inc. (Bitstream Vera
-  Fonts licence; the DejaVu changes are in the public domain); licence
-  text DEJAVU-FONT-LICENSE.txt.
-  Source Sans 3 (SIL Open Font License 1.1) is the documented fallback
-  face and is not shipped.
+  GUST Font License (LPPL-based, free); the quick-scroll letters
+  (35-ShellSans-Letters, licence text GUST-FONT-LICENSE.txt) and the drawn
+  search and calendar characters.
 
 Other third-party components
   The codec libraries and helpers under lib/ (for example the libraries in

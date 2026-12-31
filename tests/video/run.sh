@@ -85,6 +85,19 @@ if ! "$HOSTCC" -std=gnu99 -O1 -g -Wall -Wextra -Werror ${EXTRA_CFLAGS:-} \
     exit 1
 fi
 "$TMP/test_mp4demux" --selftest
+# the index's key table: with, without, cut, wrong, added later
+# shellcheck disable=SC2086
+if ! "$HOSTCC" -std=gnu99 -O1 -g -Wall -Wextra -Werror ${EXTRA_CFLAGS:-} \
+        -Itests/video/shim -Iapps -Iapps/video -o "$TMP/test_vixkeys" \
+        tests/video/test_vixkeys.c apps/video/vix_file.c apps/video/vpcore.c \
+        apps/video/bcmvp.c apps/video/vplay.c apps/video/h264nf.c \
+        apps/video/vix.c apps/video/mp4demux.c apps/video/vtrace.c \
+        apps/video/vclk.c 2>"$TMP/cc.log"; then
+    echo "FAIL: compiling test_vixkeys ($HOSTCC)"
+    cat "$TMP/cc.log"
+    exit 1
+fi
+"$TMP/test_vixkeys" build/video/mp4/b_ippp_gop10.mp4
 # bufpeek_at() in the real apps/buffering.c, built against the stand-ins
 # in tests/video/bufshim: copies of buffering.c/.h, so their quoted
 # includes find the stand-ins before the real apps/ headers
@@ -152,7 +165,7 @@ grep -E '^(FAIL|test_vpace)' "$TMP/vpace.log"
 # shellcheck disable=SC2086
 if ! "$HOSTCC" -std=gnu99 -O1 -g -Wall -Wextra -Werror ${EXTRA_CFLAGS:-} \
         -Iapps -Iapps/video -o "$TMP/test_vplay" tests/video/test_vplay.c \
-        apps/video/vplay.c apps/video/vix.c apps/video/mp4demux.c apps/video/vtrace.c \
+        apps/video/vplay.c apps/video/h264nf.c apps/video/vix.c apps/video/mp4demux.c apps/video/vtrace.c \
         2>"$TMP/cc.log"; then
     echo "FAIL: compiling test_vplay ($HOSTCC)"
     cat "$TMP/cc.log"
@@ -164,6 +177,29 @@ fi
 "$TMP/test_mp4demux" bcmfw/video/stage6-real.mp4 --index "$TMP/film.vix" >/dev/null
 "$TMP/test_vplay" "$TMP/clip.vix" "$TMP/film.vix"
 
+# the loop filter off by the slice headers (h264nf.c), decoded by the
+# chip's decoder: the pictures are FFmpeg's without the filter
+# shellcheck disable=SC2086
+if ! "$HOSTCC" -std=gnu99 -O1 -g ${EXTRA_CFLAGS:-} -Iapps \
+        -o "$TMP/test_h264nf" tests/video/test_h264nf.c \
+        apps/video/h264nf.c bcmfw/h264/*.c 2>"$TMP/cc.log"; then
+    echo "FAIL: compiling test_h264nf ($HOSTCC)"
+    cat "$TMP/cc.log"
+    exit 1
+fi
+for f in d_ipod_768k e_vga; do
+    ffmpeg -v error -y -skip_loop_filter all -i "build/video/corpus/$f.264" \
+        -fps_mode passthrough -f rawvideo -pix_fmt yuv420p "$TMP/ref.yuv"
+    if "$TMP/test_h264nf" "build/video/corpus/$f.264" "$TMP/nf.yuv" &&
+            cmp -s "$TMP/ref.yuv" "$TMP/nf.yuv"; then
+        echo "ok   h264nf: $f"
+    else
+        echo "FAIL h264nf: $f"
+        exit 1
+    fi
+done
+rm -f "$TMP/ref.yuv" "$TMP/nf.yuv"
+
 # the player's core (vpcore.c) with the VP client (bcmvp.c) against the
 # model of our image (vbcm_model.c): scenarios on a 12 s clip (the iPod
 # clip six times over, with a sine soundtrack), then the corpus files
@@ -171,7 +207,7 @@ fi
 if ! "$HOSTCC" -std=gnu99 -O1 -g -Wall -Wextra -Werror ${EXTRA_CFLAGS:-} \
         -Iapps -Iapps/video -o "$TMP/test_vpcore" tests/video/test_vpcore.c \
         apps/video/vpcore.c apps/video/bcmvp.c apps/video/vbcm_model.c \
-        apps/video/vplay.c apps/video/vix.c apps/video/mp4demux.c apps/video/vtrace.c \
+        apps/video/vplay.c apps/video/h264nf.c apps/video/vix.c apps/video/mp4demux.c apps/video/vtrace.c \
         apps/video/vclk.c 2>"$TMP/cc.log"; then
     echo "FAIL: compiling test_vpcore ($HOSTCC)"
     cat "$TMP/cc.log"
@@ -191,13 +227,24 @@ fi
     cat "$TMP/vpcore.log"; exit 1; }
 grep -v '^ok  ' "$TMP/vpcore.log" | grep -v '^     ' || true
 
+# films decoded slower than real time with keys 8.3 s apart (x264's default)
+FAR=build/video/mp4/far_keys.mp4
+[ -f "$FAR" ] || ffmpeg -v error -y -f lavfi -t 40 \
+    -i testsrc=size=320x240:rate=30 -f lavfi -t 40 \
+    -i sine=frequency=440:sample_rate=44100 -c:v libx264 -profile:v baseline \
+    -pix_fmt yuv420p -b:v 700k -g 250 -keyint_min 250 -sc_threshold 0 \
+    -c:a aac "$FAR"
+"$TMP/test_vpcore" --far "$FAR" >"$TMP/far.log" 2>&1 || {
+    cat "$TMP/far.log"; exit 1; }
+tail -1 "$TMP/far.log"
+
 # sitting 4g: the index window's slides against storage that powers off
 # (vpcore.c win_ahead), on a 48 s clip with a 512-record window
 # shellcheck disable=SC2086
 if ! "$HOSTCC" -std=gnu99 -O1 -g -Wall -Wextra -Werror ${EXTRA_CFLAGS:-} \
         -DVPC_WINDOW_RECORDS=512 -Iapps -Iapps/video -o "$TMP/test_vpcore_win" \
         tests/video/test_vpcore.c apps/video/vpcore.c apps/video/bcmvp.c \
-        apps/video/vbcm_model.c apps/video/vplay.c apps/video/vix.c \
+        apps/video/vbcm_model.c apps/video/vplay.c apps/video/h264nf.c apps/video/vix.c \
         apps/video/mp4demux.c apps/video/vtrace.c apps/video/vclk.c \
         2>"$TMP/cc.log"; then
     echo "FAIL: compiling test_vpcore_win ($HOSTCC)"

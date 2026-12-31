@@ -54,6 +54,14 @@
    constant record-to-screen delay the lead has not yet absorbed: at 50 ms
    a 90 ms panel path reads as slow decoding (test_vplay, 'latency'). */
 #define VP_DROP_LATE_US 150000
+/* Above 320 wide a single key picture takes that long, and a dropped GOP
+   is seconds of a still picture: the chip gets the time to catch up */
+#define VP_DROP_LATE_BIG_US 400000
+/* and before that, this late, every other picture is decoded only: its
+   conversion and the panel's transfer are saved */
+#define VP_HIDE_LATE_BIG_US 100000
+/* records out at once above 320 wide: a seek waits for them */
+#define VP_IN_FLIGHT_BIG 4
 
 struct vp_sample
 {
@@ -100,6 +108,7 @@ struct vp_stats
 {
     uint32_t posted, shown_posts, skipped, dropped_gops, restarts;
     uint32_t push_waits, lead_changes, late_posts;
+    uint32_t hidden_late;       /* pictures not shown to catch up */
 };
 
 struct vp
@@ -110,6 +119,12 @@ struct vp
     uint32_t pushed;            /* samples in the FIFO: [posted, pushed) */
     uint32_t posted;            /* next sample to post (or skip) */
     int64_t lead_us;
+    int64_t drop_late_us;       /* VP_DROP_LATE_US, or the caller's own
+                                   after vp_open() */
+    int64_t hide_late_us;       /* later than this, every other picture
+                                   goes unshown; 0: never */
+    uint32_t max_in_flight;     /* VP_MAX_IN_FLIGHT or less */
+    bool hid;                   /* the last record was such a one */
     int64_t frame_us;           /* nominal frame duration, from the index */
     int64_t catchup_until_us;   /* after a seek: post at once, unshown */
     int64_t next_sync_us;
@@ -120,6 +135,7 @@ struct vp
     bool refresh;               /* after a seek: the picture at the target
                                    goes up even while paused */
     bool dropping;              /* skipping to the next key sample */
+    bool key_only;              /* vp_seek_key(): the key not posted yet */
     bool synced;                /* the lead has met a status since (re)start */
     int64_t drop_pts_us;        /* last sample posted when a drop began:
                                    status for it or earlier is stale */
@@ -160,6 +176,14 @@ uint32_t vp_key_before(const struct vp_key *keys, uint32_t nkeys,
 void vp_add_lateness(struct vp *p, int64_t pts_us, int64_t extra_us);
 
 uint32_t vp_seek(struct vp *p, int64_t target_us);
+
+/* The same for a stream decoded slower than real time, whose key is far
+   back: only the key's picture is shown, at once, and the next one is the
+   next key's, at its time. */
+/* Paused, the seek's picture posted but not up: one more, to push it out
+   of a decoder that keeps a picture until the next packet. */
+void vp_nudge(struct vp *p);
+uint32_t vp_seek_key(struct vp *p, int64_t target_us);
 
 /* No restart: the samples from where the engine is up to target_us go out
    unshown, as a seek's way from its key does (dev42: a resume a little

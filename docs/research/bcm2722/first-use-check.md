@@ -18,7 +18,7 @@ Status: **built** on `p19-firstcheck`, 2026-10-26 (the "As built" section at the
 - **Fail:** step down to the highest band that passes (from `vbv`'s band list) and record that band. If none passes, show the styled video error screen (the owner's rule). Its text also asks the user to Save Diagnostics (Settings › About, the 4th page) and attach the report (owner, 2026-10-26); the reason goes into the log either way, so the report carries it.
 
 ## What the user sees
-- The film's first frame waits about **1 s**, with "Preparing video…" in the 7G's style. Estimate: switch 11 ms, SDRAM test about 0.1 s, 30 pictures at about 8 ms each.
+- The film's first frame waits about **1 s**, on plain black (it had "Preparing video…", which blinked: every session of the check clears the panel). Estimate: switch 11 ms, SDRAM test about 0.1 s, 30 pictures at about 8 ms each.
 - After that it never appears again on that unit until the image changes.
 
 ## Staying honest
@@ -46,7 +46,7 @@ Status: **built** on `p19-firstcheck`, 2026-10-26 (the "As built" section at the
 ### Where it runs
 - `apps/video/vcheck.{c,h}`: the check, pure logic over the VP client (`bcmvp.h`), host-tested against the BCM model with our own decoder behind it (`tests/video/test_vcheck.c`).
 - `apps/video/vpcore.c`: the backend's `check` hook runs **once**, in `bring_up()` between `HELLO` and the play's own `OPEN`, only when `vpc.check_due` is set at the start (never at a reload, a wake or a restart).
-- `apps/video/vplayer.c`: the gate (`gate_now`), the unit's token, `be_check` (stream loaded, PP boosted, ladder run, token written) and `be_unit_bad` (live invalidation). `vplayer_check_due()` tells the shell to draw "Preparing Video..." before `vplayer_start()`; `vplayer_check_summary()` goes into Save Diagnostics ("video check: ...").
+- `apps/video/vplayer.c`: the gate (`gate_now`), the unit's token, `be_check` (stream loaded, PP boosted, ladder run, token written) and `be_unit_bad` (live invalidation). `vplayer_check_due()` tells the shell to clear to black before `vplayer_start()`; `vplayer_check_summary()` goes into Save Diagnostics ("video check: ...").
 - **The check is due** when the image's gate opens the fast clock (a `clock150` token for the running image, or a developer build's 4b/4c flags), the unit has no token naming that image, and `vcheck.bin` is on the disk with the right size. An image without a token plays at 27 MHz and is never checked (nothing to check). Note: the merged image in this build, `23693ff4`, has **no `clock150` token yet**, so a release built today plays at 27 MHz and runs no check until its re-verify writes the token.
 
 ### One band (`band_run`)
@@ -76,7 +76,7 @@ A band whose chip stops answering (port, timeout, a decode that never ends) fail
 **What the player does:**
 - One line a play gives the reason: `unit check: unchecked (<why>), 150 MHz (stock)`. The ring holds 55 characters of text, so the line is kept short. Each play also logs its top band once, at its first `OPEN`: `clock: play top <N> MHz`.
 - An inconclusive check runs again at the **next play**, with the same one-reboot limit and `VCHECK_BUDGET_US` (4 s). After `VPLAYER_VCHECK_INC_MAX` (2) inconclusive checks in a start, the start gives up and logs `unit check: inconclusive 2 times, no more this start`. Later plays log `(gave up)` and run no check until the next start, so a unit that is always inconclusive doesn't pay for a check on every play. A PASS resets the count.
-- `vplayer_check_due()` is false when no check will run (the start gave up, or a bench play), so no "Preparing Video..." screen appears for a check that won't run.
+- `vplayer_check_due()` is false when no check will run (the start gave up, or a bench play), so no black frame is drawn for a check that won't run.
 
 **Exits walked** (`check_fast_clock`, `be_check`, `be_unit_bad`):
 
@@ -96,7 +96,7 @@ A band whose chip stops answering (port, timeout, a decode that never ends) fail
 
 **The bench keeps its clock:** no reason line and no change while `bench_play` is set (stage 6, `vbv`'s held bands through `vclk_force`). The labs, the probe and the AAC test call `check_fast_clock(false)` and measure at the gate's clock, as before.
 
-**Tests:** `tests/ui/ipodui-p19-vclkcap.script` on `sim-ui-video` forces each exit with the sim's switches: `vcheck.bin` removed; `.sim_vcheck_wrong`, a byte flipped after the read; `.sim_vcheck_nomem`; and `.sim_vcheck_nopic`, the model's `no_pic` knob, which gives INCONCLUSIVE. For each exit it asserts `clock: play top 150 MHz` and the reason. Two more cases: the play after an inconclusive check checks again and gives up, and the play after that runs no check and shows no "Preparing Video...". It also asserts 150 MHz after a PASS.
+**Tests:** `tests/ui/ipodui-p19-vclkcap.script` on `sim-ui-video` forces each exit with the sim's switches: `vcheck.bin` removed; `.sim_vcheck_wrong`, a byte flipped after the read; `.sim_vcheck_nomem`; and `.sim_vcheck_nopic`, the model's `no_pic` knob, which gives INCONCLUSIVE. For each exit it asserts `clock: play top 150 MHz` and the reason. Two more cases: the play after an inconclusive check checks again and gives up, and the play after that runs no check and draws no frame for one. It also asserts 150 MHz after a PASS.
 
 ### Live invalidation (`vpcore.c`, `be_unit_bad`)
 Once a play: a decode error or a concealed block in `STATUS` (not a refused stream: the file's, not the unit's), a clock fallback (the governor's switch landing elsewhere, or, ungoverned, `STATUS`'s clock below the session's), or the image lost (`recover()`, a `FAULT` or a dead heartbeat). The token goes at once (`vcheck_store_drop`, after settling any cut replace), the reason is logged, and the play steps down to the ladder's next band: the governor's mask capped, or `HP_OP_VCLK` now when no governor runs (`vpc_vclk_cap`); a lost image reloads on its own terms (27 MHz after a loss on PLL A). The job driver's chip failures (`bcmjob_chip_failures()`: no heartbeat or the fault word) drop the token at the next play's start. The next play checks again. A damaged file's decode errors also re-check the unit: one second, accepted.

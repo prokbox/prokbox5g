@@ -71,6 +71,7 @@ bool tagcache_retrieve(struct tagcache_search *tcs, int idxid, int tag,
                        char *buf, long size);
 
 int  tagcache_ui_generation(void);
+static inline void tagcache_ui_give_way(bool on) { (void)on; }
 bool tagcache_ui_busy(void);
 int  tagcache_ui_count(void);
 const int32_t *tagcache_ui_seeks(int idx_id, int32_t *flag);

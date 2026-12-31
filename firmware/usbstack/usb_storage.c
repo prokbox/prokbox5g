@@ -37,6 +37,9 @@
 #include "core_alloc.h"
 #include "panic.h"
 #include "usb_storage_bot.h"
+#ifdef HAVE_USB_IDENT
+#include "usb_ident.h"
+#endif
 #if defined(HAVE_IPOD_UI) && !defined(BOOTLOADER)
 #include "usb_buf_alloc.h"
 #endif
@@ -654,7 +657,38 @@ static union {
  * without introducing a cache-coherency difference into the comparison.
  */
 #ifdef USB_INQUIRY_STATIC
+#ifdef HAVE_USB_IDENT
+/* the same object, long enough for a page of the unit's own answers */
+static union {
+    struct inquiry_data d;
+    uint8_t ident[USB_IDENT_REPLY];
+} inquiry_store __attribute__((aligned(4096)));
+#define inquiry_static inquiry_store.d
+#else
 static struct inquiry_data inquiry_static __attribute__((aligned(4096)));
+#endif
+#endif
+
+#ifdef HAVE_USB_IDENT
+static const uint8_t *ident_blob;       /* usb_ident.h; NULL: none */
+static int ident_len;
+static volatile bool ident_on;
+
+void usb_storage_set_ident(const uint8_t *blob, int len)
+{
+    ident_on = false;
+    ident_blob = blob;
+    ident_len = len;
+}
+
+void usb_storage_use_ident(bool on)
+{
+    unsigned int n;
+
+    ident_on = on && ident_blob;
+    usb_core_set_names(ident_on ? usb_ident_find(ident_blob, ident_len,
+                                                 USB_IDENT_STD, 0, &n) : NULL);
+}
 #endif
 
 static struct inquiry_data *inquiry_reply_buffer(void)
@@ -2123,6 +2157,25 @@ static void handle_scsi_ready(struct command_block_wrapper* cbw)
             unsigned int alloc = cbw->command_block[3] << 8 |
                                  cbw->command_block[4];
             logf("scsi inquiry %d",lun);
+#ifdef HAVE_USB_IDENT
+            if (ident_on) {
+                bool evpd = cbw->command_block[1] & 1;
+                unsigned int n = 0;
+                const uint8_t *a = usb_ident_find(ident_blob, ident_len,
+                        evpd ? USB_IDENT_VPD : USB_IDENT_STD,
+                        cbw->command_block[2], &n);
+                uint8_t *out = (void *)
+                        UNCACHED_ADDR((uintptr_t)&inquiry_store);
+                if (!a) {
+                    fail_cmd(cbw, SENSE_ILLEGAL_REQUEST,
+                             ASC_INVALID_FIELD_IN_CBD, 0);
+                    break;
+                }
+                memcpy(out, a, n);
+                send_command_result(out, ubot_clamp(length, alloc, n));
+                break;
+            }
+#endif
             if (cbw->command_block[1] & 1) {        /* EVPD */
                 uint8_t vpd[8];
                 unsigned int n = ubot_vpd_page(cbw->command_block[2], vpd);

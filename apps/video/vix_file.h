@@ -37,6 +37,13 @@ int vix_path(const char *dir, const char *video, uint64_t size,
    dir.  scratch: 4 KB or more from the caller (core_alloc on the PP).
    Returns the index's size in bytes or < 0 (an mp4_err); files the demuxer
    refuses get no index. */
+/* Adds the key table to an index of count records that has none (one an
+   older version built); 0 or < 0.  A cut-off write is no whole table: the
+   next start scans, and writes it again. */
+struct vp_key;
+int vix_add_keys(const char *vix, uint32_t count, const struct vp_key *keys,
+                 uint32_t nkeys);
+
 long vix_build_file(const char *video, const char *dir, uint64_t size,
                     uint32_t mtime, void *scratch, size_t scratch_len);
 

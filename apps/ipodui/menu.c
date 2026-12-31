@@ -637,6 +637,7 @@ static void select_panel(struct menu_state *m)
     if (!m->menu->split || m->list.count <= 0)
         return;
     it = &m->menu->items[m->map[m->list.selected]];
+    ui_panel_row(m->menu == &ui_main_menu ? it : NULL);
     ui_panel_select(it->preview, it->preview_arg);
 }
 

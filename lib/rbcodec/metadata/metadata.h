@@ -464,6 +464,15 @@ size_t metadata_primary_len(const char *s, unsigned len1);
  * primary value, in place (for an indexer's own copy: the library keys
  * its Artists and Composers on the primary). */
 void metadata_keep_primary(struct mp3entry *id3);
+#ifdef HAVE_IPOD_UI
+/* Set by the app (NULL: none): asked for the names of a file without a
+ * title. Writes 'what' of 'path' to buf (UTF-8, cut to size); false: not
+ * known. */
+enum { METADATA_LOOKUP_TITLE, METADATA_LOOKUP_ARTIST, METADATA_LOOKUP_ALBUM,
+       METADATA_LOOKUP_ALBUMARTIST };
+extern bool (*metadata_lookup)(const char *path, int what, char *buf,
+                               size_t size);
+#endif
 
 void fill_metadata_from_path(struct mp3entry *id3, const char *trackname);
 int get_audio_base_codec_type(int type);

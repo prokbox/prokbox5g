@@ -61,7 +61,9 @@ struct syncart_ent {            /* 24 B, sorted by key */
 };
 
 #define SYNCART_MAGIC     0x414e5953u   /* "SYNA" */
-#define SYNCART_VERSION   2       /* 2: slot_w/slot_h (were w/2, h/2) */
+#define SYNCART_VERSION   4       /* 4: no slots given to a later picture;
+                                     3: paths with a volume; 2: slot_w,
+                                     slot_h (were w/2, h/2) */
 #define SYNCART_HDR_BYTES 512
 #define SYNCART_MAX_FILES 16
 #define SYNCART_NAME_MAX  24

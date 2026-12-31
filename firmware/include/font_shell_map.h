@@ -29,7 +29,7 @@
 #define FONT_SHELL_MAP_H
 
 /* The shell fonts (apps/ipodui/fonts) are one contiguous range,
- * U+0020..U+0237 (Heros has nothing in U+0238..U+024F). Characters above
+ * U+0020..U+0491 (Latin to U+0237, Cyrillic from U+0401). Characters above
  * it that real text uses (curly quotes, dashes, music notes, the euro
  * sign, ...) are drawn in the 32 C1 control slots U+0080..U+009F, which
  * text never displays as themselves: reaching U+266A directly would add
@@ -80,8 +80,11 @@ static const unsigned short font_shell_alias[][2] = {
     { 0x205F, 0x2009 },     /* medium mathematical space -> thin */
 };
 
-/* The converter's last code point (gen.sh -l 591); a font ends at or
- * before it (Heros' last glyph in range is U+0237). */
-#define FONT_SHELL_LAST 0x024F
+/* The converter's last code point (gen.sh -l 1169); a font ends at or
+ * before it. U+0250..U+0400 is empty in the fonts: an alias, a slot or
+ * the default character. */
+#define FONT_SHELL_LATIN_LAST 0x024F
+#define FONT_SHELL_CYR_FIRST  0x0401
+#define FONT_SHELL_LAST       0x0491
 
 #endif /* FONT_SHELL_MAP_H */

@@ -28,6 +28,7 @@
 #include "thread.h"
 #include "debug.h"
 #include "usb.h"
+#include "button.h"
 #include "mv.h"
 #include "ata_idle_notify.h"
 #include "storage.h"           /* storage_last_disk_activity() (#230) */
@@ -265,16 +266,55 @@ void sim_trigger_lo(bool inserted)
 #endif
 
 static bool is_usb_inserted;
+#ifdef HAVE_USB_IDENT
+/* ProkBox: firmware/usb.c's question, on the simulated cable */
+static bool ask_on, ask_open;
+static long ask_end;
+
+void usb_ask_enable(bool on)
+{
+    ask_on = on;
+}
+
+long usb_ask_left(void)
+{
+    return !ask_open ? -1 : TIME_BEFORE(current_tick, ask_end) ?
+           ask_end - current_tick : 0;
+}
+
+void usb_ask_answer(bool sync)
+{
+    if (!ask_open)
+        return;
+    ask_open = false;
+    DEBUGF("USB asked: sync=%d.\n", sync);
+    queue_post(&sim_queue, SIM_USB_INSERTED, 0);
+}
+#endif
+
 void sim_trigger_usb(bool inserted)
 {
     int usbmode = -1;
     if (inserted)
     {
         send_event(SYS_EVENT_USB_INSERTED, &usbmode);
+#ifdef HAVE_USB_IDENT
+        if (ask_on)
+        {
+            is_usb_inserted = true;
+            ask_open = true;
+            ask_end = current_tick + USB_ASK_TICKS;
+            button_queue_post(SYS_USB_ASK, 0);
+            return;
+        }
+#endif
         queue_post(&sim_queue, SIM_USB_INSERTED, 0);
     }
     else
     {
+#ifdef HAVE_USB_IDENT
+        ask_open = false;
+#endif
         send_event(SYS_EVENT_USB_EXTRACTED, NULL);
         queue_post(&sim_queue, SIM_USB_EXTRACTED, 0);
         DEBUGF("USB %s.\n", inserted ? "inserted":"removed");

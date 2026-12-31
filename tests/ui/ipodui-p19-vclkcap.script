@@ -18,7 +18,7 @@
 #             (inconclusive)
 #   again:    the next play checks again (still no picture): INCONCLUSIVE
 #             a second time, and the start gives up (logged)
-#   gaveup:   the next play: no check, no "Preparing Video...", (gave up)
+#   gaveup:   the next play: no check, no frame for one, (gave up)
 # Each play stays under 3 s of playing: the stop keeps a resume point only
 # from 3 s (tagtree track-finish, tagcache ui_spot_enqueue), and the sim's
 # audio now runs at real time (p090-simrate), so longer waits made the next
@@ -35,7 +35,7 @@
 # logbetween: pass missing no unchecked
 # logbetween: missing wrong unit check: unchecked \(stream\), 150 MHz \(stock\)
 # logbetween: missing wrong clock: play top 150 MHz
-# logbetween: missing wrong no video preparing
+# logbetween: missing wrong no video preparing due=1
 # logbetween: wrong nomem unit check: unchecked \(stream wrong\), 150 MHz \(stock\)
 # logbetween: wrong nomem clock: play top 150 MHz
 # logbetween: nomem nopic unit check: unchecked \(no memory\), 150 MHz \(stock\)

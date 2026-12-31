@@ -62,6 +62,10 @@ int dbq_filename(uint32_t k, char *buf, size_t len, char *scratch);
  * 0, or -1 (the replay fails with -19). */
 int dbq_resume_block(uint32_t tag, uint32_t first_k, uint32_t count);
 
+/* Slot k's master index in the library that is in RAM now, or -1. Any
+ * thread, no I/O: a hint (the covers read ahead). */
+int dbq_master(uint32_t k);
+
 /* Building a queue (library.c play_view(), UI thread), after
  * playlist_create(): dbq_need() is the allocation for m slots;
  * dbq_begin() makes it (false: no memory, or no database in RAM);

@@ -373,6 +373,12 @@
  * ahead of sequential READs, so macOS's mount-time FAT sweep runs faster
  * (usb_storage_pf.h). Without memory the read-ahead above runs instead. */
 #define HAVE_USB_PREFETCH
+/* ProkBox: a session can answer INQUIRY as the unit's original firmware
+ * does, from a file its owner made, so that a computer syncs it
+ * (firmware/export/usb_ident.h) */
+#if defined(HAVE_IPOD_UI) && !defined(BOOTLOADER)
+#define HAVE_USB_IDENT
+#endif
 /* PP5022's USB and IDE bus masters can starve one another while the USB
  * prefetch worker overlaps large ATA DMA reads with bulk-IN DMA. By
  * default no worker runs: the USB thread fills the ring in line, between

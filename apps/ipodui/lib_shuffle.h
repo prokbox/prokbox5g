@@ -120,6 +120,15 @@ struct lib_shuffle_rec {        /* 92 B, checked by a static assert */
 /* The next entry the source queues is the first of a lap (a Repeat lap,
  * a restart after a database change): lib_shuf_count_queued() takes it. */
 #define LIB_SHUF_F_LAP      0x02
+/* An ordinary queue (source NONE) lib_queue_around() built, of 'queued'
+ * entries: the playing song's album, repeated (ALBUM; with FROM_LIB it
+ * replaced a library source or queue, and 'mode' is the shelf's setting
+ * to go back to), or all songs in library order (ALL). */
+#define LIB_SHUF_F_ALBUM    0x04
+#define LIB_SHUF_F_FROM_LIB 0x08
+#define LIB_SHUF_F_ALL      0x10
+#define LIB_SHUF_F_QUEUE    (LIB_SHUF_F_ALBUM | LIB_SHUF_F_FROM_LIB \
+                             | LIB_SHUF_F_ALL)
 
 enum lib_shuf_check {
     LIB_SHUF_RESUME = 0,        /* continue: same database, same queue */
@@ -194,6 +203,9 @@ enum np_shuffle lib_shuffle_mode(void);
  * the current entry and replace what is queued after it (re-reading
  * playlist->index under the playlist mutex, Revision 1 item 2). OFF ends
  * the library source (the window stays, in play order). 0 or < 0. */
+/* Master index of the queued entry with 'after' entries behind it, or -1:
+ * not a library source, or not known. Any thread, RAM only. */
+int  lib_shuffle_entry(int after);
 int  lib_shuffle_set_mode(enum np_shuffle mode);
 /* Now Playing's counter: the playing entry's position in the lap of a
  * library source (lib_shuf_count_pos()), 'after' = entries queued after
@@ -201,6 +213,10 @@ int  lib_shuffle_set_mode(enum np_shuffle mode);
  * ordinary queue or an entry the count does not cover (the caller then
  * shows the queue). O(1), no I/O. UI thread. */
 int  lib_shuffle_lap_pos(int after);
+/* Repeat Album: the queue becomes the playing song's album in order, or
+ * goes back to what it was. 0, or -1 (nothing changed). */
+int  lib_shuffle_album(bool on);
+bool lib_shuffle_album_on(void);
 /* "off" / "songs" / "albums" (trace lines) */
 const char *lib_shuffle_mode_name(enum np_shuffle mode);
 /* Audio thread (np_playback.c's track-change callback): sets a flag only. */

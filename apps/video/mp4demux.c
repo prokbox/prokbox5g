@@ -443,31 +443,74 @@ static int sc_read(struct mp4_iter *it, uint32_t *first, uint32_t *per)
     return MP4_OK;
 }
 
+/* Shares the scratch out: 64 bytes a table at least, a small table no more
+   than it holds, and what is left to the big ones (stsz, stco) */
+static void share_windows(const struct mp4_movie *m, uint32_t len,
+                          uint32_t w[6])
+{
+    const struct { uint64_t pos, end; } t[6] = {
+        { m->stsz.pos, m->stsz.end }, { m->stco.pos, m->stco.end },
+        { m->stsc.pos, m->stsc.end }, { m->stts.pos, m->stts.end },
+        { m->ctts.pos, m->ctts.end }, { m->stss.pos, m->stss.end },
+    };
+    uint32_t left = len & ~7u, n = 6, done = 0, i;
+    bool again = true;
+
+    while (again && n)
+    {
+        uint32_t part = (left / n) & ~7u;
+
+        again = false;
+        for (i = 0; i < 6; i++)
+        {
+            uint64_t size = t[i].end > t[i].pos ? t[i].end - t[i].pos : 0;
+
+            if (done & 1u << i)
+                continue;
+            w[i] = part;
+            if (size < part && part > 64)
+            {
+                w[i] = size < 64 ? 64 : ((uint32_t)size + 7) & ~7u;
+                left -= w[i];
+                n--;
+                done |= 1u << i;
+                again = true;
+                break;
+            }
+        }
+    }
+}
+
 int mp4_iter_init(struct mp4_iter *it, const struct mp4_movie *m,
                   void *scratch, size_t scratch_len)
 {
     const struct mp4_io *io = m->io;
     uint8_t *s = scratch;
-    uint32_t w = (uint32_t)(scratch_len / 6) & ~7u;
+    uint32_t w[6];
     int rc;
 
-    if (w < 64)
+    if (scratch_len < MP4_SCRATCH_MIN)
         return MP4_E_SPACE;
+    share_windows(m, (uint32_t)scratch_len, w);
     memset(it, 0, sizeof(*it));
     it->m = m;
 
     if ((rc = read_u32(io, m->stsz.pos + 4, &it->fixed_size)) < 0)
         return rc;
-    cur_init(&it->sz, io, m->stsz.pos + 12, m->stsz.end, s, w);
+    cur_init(&it->sz, io, m->stsz.pos + 12, m->stsz.end, s, w[0]);
+    s += w[0];
     if ((rc = read_u32(io, m->stco.pos + 4, &it->chunks)) < 0)
         return rc;
-    cur_init(&it->co, io, m->stco.pos + 8, m->stco.end, s + w, w);
+    cur_init(&it->co, io, m->stco.pos + 8, m->stco.end, s, w[1]);
+    s += w[1];
     if ((rc = read_u32(io, m->stsc.pos + 4, &it->sc_left)) < 0)
         return rc;
-    cur_init(&it->sc, io, m->stsc.pos + 8, m->stsc.end, s + 2 * w, w);
+    cur_init(&it->sc, io, m->stsc.pos + 8, m->stsc.end, s, w[2]);
+    s += w[2];
     if ((rc = read_u32(io, m->stts.pos + 4, &it->ts_left)) < 0)
         return rc;
-    cur_init(&it->ts, io, m->stts.pos + 8, m->stts.end, s + 3 * w, w);
+    cur_init(&it->ts, io, m->stts.pos + 8, m->stts.end, s, w[3]);
+    s += w[3];
 
     if (m->ctts.end)
     {
@@ -476,15 +519,16 @@ int mp4_iter_init(struct mp4_iter *it, const struct mp4_movie *m,
             (rc = read_u32(io, m->ctts.pos + 4, &it->ct_left)) < 0)
             return rc;
         it->ct_signed = ver != 0;
-        cur_init(&it->ct, io, m->ctts.pos + 8, m->ctts.end, s + 4 * w, w);
+        cur_init(&it->ct, io, m->ctts.pos + 8, m->ctts.end, s, w[4]);
     }
+    s += w[4];
 
     it->all_key = !m->stss.end;
     if (!it->all_key)
     {
         if ((rc = read_u32(io, m->stss.pos + 4, &it->ss_left)) < 0)
             return rc;
-        cur_init(&it->ss, io, m->stss.pos + 8, m->stss.end, s + 5 * w, w);
+        cur_init(&it->ss, io, m->stss.pos + 8, m->stss.end, s, w[5]);
         if (it->ss_left)
         {
             if ((rc = cur_u32(&it->ss, &it->ss_next)) < 0)
@@ -551,17 +595,22 @@ int mp4_iter_next(struct mp4_iter *it, struct mp4_sample *s)
     if (it->index >= m->nsamples)
         return 0;
 
-    if (it->fixed_size)
-        size = it->fixed_size;
-    else if ((rc = cur_u32(&it->sz, &size)) < 0)
-        return rc;
-
-    while (it->chunk_left == 0)
-        if ((rc = next_chunk(it)) < 0)
+    if (it->times)
+        size = 0;
+    else
+    {
+        if (it->fixed_size)
+            size = it->fixed_size;
+        else if ((rc = cur_u32(&it->sz, &size)) < 0)
             return rc;
-    s->offset = it->chunk_pos;
-    it->chunk_pos += size;
-    it->chunk_left--;
+
+        while (it->chunk_left == 0)
+            if ((rc = next_chunk(it)) < 0)
+                return rc;
+        s->offset = it->chunk_pos;
+        it->chunk_pos += size;
+        it->chunk_left--;
+    }
 
     while (it->ts_run == 0)
     {
@@ -612,14 +661,17 @@ int mp4_iter_next(struct mp4_iter *it, struct mp4_sample *s)
         s->key = it->ss_next == it->index + 1;
     }
 
+    s->size = size;
+    it->index++;
+    if (it->times && !s->key)
+        return 1;
+
     /* PTS in us, floored like the reference's // */
     pts = (int64_t)dts + cts - m->shift;
     num = pts * 1000000;
     s->pts_us = num / (int64_t)m->timescale;
     if (num % (int64_t)m->timescale && num < 0)
         s->pts_us--;
-    s->size = size;
-    it->index++;
     return 1;
 }
 

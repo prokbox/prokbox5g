@@ -180,8 +180,15 @@ def test_file(clip, path, w, h):
         fl = sf >> 24
         back.append((lo | (fl >> 4) << 32, sf & 0xffffff, ms, bool(fl & 1)))
     want = [(o, s, pts // 1000, kk) for o, s, pts, kk in m.samples]
-    check(magic == b'VIX1' and n == 32 + 12 * cnt and back == want,
-          '%s: index %d bytes (12 per sample) round-trips' % (tag, n))
+    # the key table after them, only when some samples are keys, not all
+    keys = [(i, ms) for i, (_, _, ms, kk) in enumerate(want) if kk]
+    tail = b''
+    if keys and len(keys) < cnt:
+        tail = struct.pack('<4sI', b'KEYS', len(keys))
+        tail += b''.join(struct.pack('<II', *k) for k in keys)
+    check(magic == b'VIX1' and n == len(raw) and back == want
+          and raw[32 + 12 * cnt:] == tail,
+          '%s: index %d bytes (12 per sample, the keys) round-trips' % (tag, n))
 
 
 def test_errors():

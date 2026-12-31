@@ -42,15 +42,15 @@ key SELECT
 wait 1600           # past F2's first step: the title's PAN runs
 ab_mark p0
 wheel +1 100        # (input: the light stays on)
-wait 7000
+wait 8400
 wheel -1 100
-wait 7000
+wait 8400
 wheel +1 100
 ab_mark p1
 shot artist_pan
-wait 7000
+wait 8400
 wheel -1 100
-wait 7000
+wait 8400
 ab_mark p2
 shot album_pan
 key MENU

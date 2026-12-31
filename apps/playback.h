@@ -109,6 +109,8 @@ struct audio_give {
     bool back;                      /* shrink at the back (buflib's hint) */
 };
 int audio_buffer_give(struct audio_give *g);
+/* bytes an allocation can take while a song plays, without a stop */
+size_t audio_shell_reserve(void);
 /* The restart is running. Meanwhile audio_status() reports paused, and
  * audio_pause() / audio_resume() post their event behind the restart
  * and return at once: after audio_pause() the status reads paused (it
@@ -149,6 +151,7 @@ void add_playbacklog(struct mp3entry *id3);
  * PCM start writes the "audio start" line */
 void audio_start_trace_mark(int k);
 void audio_start_trace_pcm(void);
+bool audio_starting(void);  /* asked for, its first sound not out yet */
 /* p083-codecload: the codec phase's steps ("start t" line) and the input
  * calls the CPU serves the codec before its first samples ("start in") */
 enum { STS_UNLOAD = 0, STS_LOAD, STS_GO, STS_RUN, STS_POST, STS_IN,

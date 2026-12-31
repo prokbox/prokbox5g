@@ -89,6 +89,7 @@ The prototype's `Movie.packet()` is the reference for that conversion.
   - the file offset, bits 0–31;
   - the size (24 bits) plus flags (key; offset bits 32–35, for files up to 64 GB);
   - the PTS in **milliseconds**. A u32 in µs would wrap after 71 minutes; ms holds 49 days. The ms PTS is converted back to µs for `FEED`, and ±1 ms is far below a frame.
+- **Key table:** after the last record, `KEYS`, the number of keys, and 8 bytes a key (sample number, PTS in ms). A start reads it instead of every record. An index without one (built by an older version) is scanned once and gets it then; one where every sample is a key has none.
 
 **Size:**
 
@@ -99,7 +100,7 @@ The prototype's `Movie.packet()` is the reference for that conversion.
 
 That's small on a 1 TB disk, and never read whole: the player reads the window that matches the bytes being buffered.
 
-**Key table:** a separate small array of `(sample number, PTS)`, built from `stss` while loading. Seeks binary-search it. At GOP 300 a 2-hour film has 720 keys (6 KB), and at GOP 30, 7,200 keys (58 KB). It can be held whole.
+**Key table:** a separate small array of `(sample number, PTS)`, read from the index's key table while loading. Seeks binary-search it. At GOP 300 a 2-hour film has 720 keys (6 KB), and at GOP 30, 7,200 keys (58 KB). It can be held whole.
 
 **Where it lives:**
 - the path: `/.rockbox/ipodui/video/<hash>.vix`. Hidden, like every shell file (CLAUDE.md rule 1);

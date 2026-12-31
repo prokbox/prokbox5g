@@ -40,6 +40,62 @@ static uint32_t rd32(const uint8_t *p)
            (uint32_t)p[3] << 24;
 }
 
+void vix_keys_header(uint8_t *p, uint32_t n)
+{
+    memcpy(p, "KEYS", 4);
+    le32(p + 4, n);
+}
+
+uint32_t vix_keys_count(const uint8_t *p)
+{
+    return memcmp(p, "KEYS", 4) ? 0 : rd32(p + 4);
+}
+
+void vix_put_key(uint8_t *p, uint32_t sample, int64_t pts_us)
+{
+    le32(p, sample);
+    le32(p + 4, (uint32_t)(pts_us / 1000));
+}
+
+void vix_get_key(const uint8_t *p, uint32_t *sample, int64_t *pts_us)
+{
+    *sample = rd32(p);
+    *pts_us = (int64_t)rd32(p + 4) * 1000;
+}
+
+/* The key table after the records: a second walk, over the times only */
+static long write_keys(const struct mp4_movie *m, uint32_t nkeys,
+                       void *scratch, size_t iter_len, uint8_t *batch,
+                       size_t cap, vix_write_fn write, void *ctx)
+{
+    struct mp4_iter it;
+    struct mp4_sample s;
+    uint32_t i;
+    size_t n = VIX_KEYS_HEADER;
+    int rc;
+
+    if ((rc = mp4_iter_init(&it, m, scratch, iter_len)) < 0)
+        return rc;
+    it.times = true;
+    vix_keys_header(batch, nkeys);
+    for (i = 0; (rc = mp4_iter_next(&it, &s)) > 0; i++)
+    {
+        if (!s.key)
+            continue;
+        if (n + VIX_KEY_SIZE > cap)
+        {
+            if ((rc = write(ctx, batch, n)) < 0)
+                return rc;
+            n = 0;
+        }
+        vix_put_key(batch + n, i, s.pts_us);
+        n += VIX_KEY_SIZE;
+    }
+    if (rc < 0 || (rc = write(ctx, batch, n)) < 0)
+        return rc;
+    return VIX_KEYS_HEADER + (long)nkeys * VIX_KEY_SIZE;
+}
+
 long vix_write(const struct mp4_movie *m, void *scratch, size_t scratch_len,
                vix_write_fn write, void *ctx)
 {
@@ -48,7 +104,8 @@ long vix_write(const struct mp4_movie *m, void *scratch, size_t scratch_len,
     uint8_t hdr[VIX_HEADER_SIZE];
     uint8_t *batch;
     size_t iter_len = MP4_SCRATCH_MIN, cap, n = 0;
-    long total;
+    uint32_t nkeys = 0;
+    long total, tail;
     int rc;
 
     /* the iterator's windows first, then whole records: half each from
@@ -86,6 +143,7 @@ long vix_write(const struct mp4_movie *m, void *scratch, size_t scratch_len,
         le32(r + 4, s.size | flags << 24);
         le32(r + 8, (uint32_t)(s.pts_us / 1000));
         n += VIX_RECORD_SIZE;
+        nkeys += s.key;
         if (n == cap)
         {
             if ((rc = write(ctx, batch, n)) < 0)
@@ -102,7 +160,11 @@ long vix_write(const struct mp4_movie *m, void *scratch, size_t scratch_len,
             return rc;
         total += n;
     }
-    return total;
+    /* every sample a key: the records say as much */
+    if (!nkeys || nkeys == m->nsamples)
+        return total;
+    tail = write_keys(m, nkeys, scratch, iter_len, batch, cap, write, ctx);
+    return tail < 0 ? tail : total + tail;
 }
 
 int vix_read_header(const uint8_t *buf, struct vix_header *h)

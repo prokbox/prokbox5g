@@ -30,7 +30,7 @@
  * The shell renders the label's strip once (F2) and uploads it into a
  * J_CLS_STRIP slot (by content key: the same label again is an ALLOC hit,
  * no upload); then one ANIM PAN in its stepped form draws F2's frames on
- * the BCM's own 50 ms grid: 2 px a step, a 1 s pause at rest, lap after
+ * the BCM's own 30 ms grid: 1 px a step, a 1 s pause at rest, lap after
  * lap.  While it runs the shell has no marquee wakeups and pushes nothing
  * over the window.  Every stop is ANIM_STOP, FENCE and a wait before the
  * CPU draws the row again; the CPU's F2 then goes on from the phase.
@@ -47,8 +47,8 @@
 #define HAVE_MQ_JOBS
 
 /* F2's rule (list.c, nowplaying.c), in ms: the PAN's words */
-#define MQJ_STEP_MS     50
-#define MQJ_STEP_PX     2
+#define MQJ_STEP_MS     30
+#define MQJ_STEP_PX     1
 #define MQJ_PAUSE_MS    1000
 
 /* Whether a marquee may go to the BCM now: the developer switch (the

@@ -52,6 +52,7 @@
 #include "button.h"
 #include "audio.h"
 #include "playback.h"
+#include "playlist.h"
 #include "usb.h"
 #include "events.h"
 #include "appevents.h"
@@ -64,6 +65,7 @@
 #include "ipodui/maint.h"
 #include "ipodui/header.h"            /* UI_BATT_RED_PCT */
 #include "ipodui/artblur.h"
+#include "ipodui/artshrink.h"         /* the thumbnail from the NP box */
 #include "ipodui/safefile.h"
 #include "ipodui/syncart.h"           /* #225 S3: synced covers */
 #include "mv.h"                     /* volume_size(): the pool's cap (Q9) */
@@ -71,6 +73,8 @@
 #include "ipodui/align_check.h"
 #include "ipodui/ab_book.h"
 #include "ipodui/library.h"             /* lib_book_tracks() */
+#include "ipodui/lib_shuffle.h"         /* lib_shuffle_entry() */
+#include "ipodui/dbqueue.h"             /* dbq_master() */
 #include "ipodui/np_draw.h"             /* QW2: the composed NP art */
 #include "ipodui/unlit.h"               /* ui_unlit_active(): idle build */
 #include "ipodui/uilog.h"               /* pass and wake lines (P10) */
@@ -82,6 +86,7 @@
 #include "ipodui/simclock.h"            /* art_decode_spin (npfix) */
 #endif
 #include "backlight.h"
+#include "ata.h"                        /* ata_disk_isssd() */
 #include "devstats.h"   /* Fit-3 step 0: empty unless HAVE_DEVSTATS */
 
 /* Tunables (artcache.md §8) */
@@ -131,6 +136,13 @@
 /* np-sharp: the Now Playing row's sharp cover for an album no panel set
  * holds (artfmt.h: two slots, written in place) */
 #define F_NPCOVER   ARTCACHE_DIR "/npcover.pak"
+/* every music album's 300 px cover, where there is room for them
+ * (run_every()): slots as panels.pak's; the index, one struct every_ent
+ * a slot, is written after its slot */
+#define F_EVERY     ARTCACHE_DIR "/panelall.pak"
+#define F_EVERYX    ARTCACHE_DIR "/panelall.idx"
+#define EVERY_MAX   4096            /* slots: 704 MB */
+#define EVERY_STEP  128             /* covers built per pass */
 /* ... rendered for an album played this long (artcache_rotate_poll()) */
 #define NPR_PLAYED_MS   30000
 /* Q8: the shown set is re-picked at every restart and this often (wall
@@ -382,6 +394,9 @@ static const char *blocked(void);
 static bool art_q_waiting(void);
 static bool regroup_owed;               /* #92: panels.pak not grouped */
 static bool pool_owed;                  /* #100: the pool's top-up */
+static bool every_owed;                 /* panelall.pak: covers to build */
+static bool every_window(void);
+static bool work_due(void);
 static bool rot_boot_done;              /* #100: this boot's rotation */
 static bool rot_no_pool;                /* P18 Q8: no panels.pak to rotate */
 static volatile bool rot_ready;         /* the builder waits, no pass owed:
@@ -684,6 +699,12 @@ static int npr_fail_at;
  * art waited too until #58: it now builds during playback too, while the
  * user is idle.) */
 static bool gc_owed;
+static bool syn_owed;           /* the synced covers' map was not built: a
+                                 * pass once audio is stopped */
+static bool syn_due(void)
+{
+    return syn_owed && !audio_status();
+}
 /* Chapter art (Phase 5, chapter-art.md): the pass after the panels, only
  * while stopped, waits for the stop like the GC; chap_stale: a book with
  * chapter records was rewritten for another mtime (its old chapter
@@ -783,11 +804,19 @@ struct bwork {
                                        nothing written, no CPU decode */
     bool ps_res_ok;                 /* ... and it is */
     artcache_key_t bcm_key;         /* the album's art key (np_write()) */
+    bool ps_bg;                     /* a panel nobody waits for on the BCM:
+                                       never the resident one */
 #endif
     size_t out_off;
     bool fit;                       /* decode to the fitted size (D10), no
                                        crop; the pixels at 'out_off' */
     struct artcache_fit fitted;     /* fit: the image (artcache_fit_rect) */
+    bool box_want;                  /* an album's thumbnail: shrunk from its
+                                       Now Playing box (thumb_from_box()) */
+    bool box_ok;                    /* ... and that box is in the decode
+                                       block ('fitted', 'out_off'), */
+    artcache_key_t box_key;         /* ... this album's: np_write() takes it
+                                       instead of a second decode */
     struct artalb_rec pset[ARTPANEL_SLOTS];     /* the panel set */
     int hint_seen;                  /* hint_seq at the last look */
     int hmiss_n, hmiss_at;          /* hinted keys not in the table */
@@ -1310,6 +1339,68 @@ static volatile long npf_keep;      /* a requested copy: not replaced by a
 static volatile bool npf_fill;      /* review L5: a fill ended; one
                                        look-ahead (audio_next_track()) */
 
+/* The bundles read last, kept beside npf_buf: going back, or on through
+ * songs whose covers were shown or read ahead, takes no storage at all.
+ * A movable block (never read into: a bundle lands in npf_buf first, then
+ * one memcpy, no yield, copies it here). Without the block (no memory)
+ * everything works from npf_buf alone, as before. */
+#define NPC_SLOTS   12              /* x 51,752 B */
+#define NPC_AHEAD   5               /* songs whose covers are read ahead */
+#define NPC_BYTES   ALIGN_UP(ARTCACHE_NP_ONE_READ, 8)
+static struct npc_slot {
+    artcache_key_t key;             /* 0: empty */
+    int res, seq, usb, w, h;
+    size_t off;
+    unsigned long used;             /* the oldest is replaced */
+} npc[NPC_SLOTS];
+static int npc_h;
+static unsigned long npc_clock;
+
+static struct npc_slot *npc_find(artcache_key_t key)
+{
+    int i;
+
+    for (i = 0; npc_h > 0 && i < NPC_SLOTS; i++)
+        if (npc[i].key == key && npc[i].seq == commit_seq
+            && npc[i].usb == panel_seq)
+        {
+            npc[i].used = ++npc_clock;
+            return &npc[i];
+        }
+    return NULL;
+}
+
+/* builder thread: npf_buf's bundle (READY) into the slots */
+static void npc_store(void)
+{
+    struct npc_slot *s = &npc[0];
+    int i;
+
+    if (npc_h <= 0 || npf_seq != commit_seq || npf_usb != panel_seq)
+        return;
+    for (i = 0; i < NPC_SLOTS; i++)
+    {
+        if (npc[i].key == npf_key)
+        {
+            s = &npc[i];
+            break;
+        }
+        if (npc[i].used < s->used)
+            s = &npc[i];
+    }
+    if (npf_res == ARTCACHE_OK)
+        memcpy((char *)core_get_data(npc_h) + (s - npc) * NPC_BYTES,
+               npf_buf, ARTCACHE_NP_ONE_READ);
+    s->key = npf_key;
+    s->res = npf_res;
+    s->seq = npf_seq;
+    s->usb = npf_usb;
+    s->w = npf_w;
+    s->h = npf_h;
+    s->off = npf_off;
+    s->used = ++npc_clock;
+}
+
 static void npf_post(void)
 {
     art_post(ART_Q_NP);             /* one in the queue at most */
@@ -1318,6 +1409,33 @@ static void npf_post(void)
 static int read_bundle(artcache_key_t key, enum artcache_size size,
                        struct bitmap *bm, void *buf, size_t bufsize,
                        size_t *data_off);
+
+/* The next cover worth having: of the songs that follow, the first one
+ * that is not here yet. 0: all are. The songs come from the queue and the
+ * library in RAM; the one buffered next from its own tags as well (a
+ * queue of plain files). */
+static artcache_key_t np_ahead(void)
+{
+    struct mp3entry *id3 = audio_next_track();
+    artcache_key_t key = id3 ? artcache_key_for_id3(id3) : 0;
+    int i;
+
+    if (key && !npc_find(key))
+        return key;
+    for (i = 1; npc_h > 0 && i <= NPC_AHEAD; i++)
+    {
+        int32_t slot = -1;
+        int after = playlist_ahead_ipodui(i, &slot);
+
+        if (after < 0)
+            break;
+        key = lib_track_art_key(slot >= 0 ? dbq_master(slot)
+                                          : lib_shuffle_entry(after));
+        if (key && !npc_find(key))
+            return key;
+    }
+    return 0;
+}
 
 /* builder thread: reads what is wanted, if anything */
 static void np_serve(void)
@@ -1339,8 +1457,6 @@ static void np_serve(void)
     disk = disk_active();
     if (!want)
     {
-        struct mp3entry *id3;
-
         /* the look-ahead: once per fill's end (review L5), only on
          * storage that is up anyway, and never over a requested copy
          * Now Playing has not taken yet */
@@ -1348,10 +1464,9 @@ static void np_serve(void)
             return;
         npf_fill = false;
         if (!disk || !(audio_status() & AUDIO_STATUS_PLAY)
-            || TIME_BEFORE(current_tick, npf_keep))
+            || (npc_h <= 0 && TIME_BEFORE(current_tick, npf_keep)))
             return;
-        id3 = audio_next_track();
-        want = id3 ? artcache_key_for_id3(id3) : 0;
+        want = np_ahead();
         why = "next";
         if (!want)
             return;
@@ -1382,6 +1497,12 @@ static void np_serve(void)
         npf_req = 0;
         npf_keep = current_tick + 2 * HZ;
     }
+    npc_store();
+    if (npc_h > 0)
+    {
+        npf_fill = true;            /* storage is up: the next one, until */
+        npf_post();                 /* np_ahead() has them all */
+    }
     UPDATE_TRACE("art npf key=" KEYFMT " res=%d why=%s disk=%d ms=%ld",
                  KEYARG(want), res, why, (int)disk,
                  (current_tick - t0) * 1000 / HZ);
@@ -1391,9 +1512,31 @@ static void np_serve(void)
 int artcache_np_take(artcache_key_t key, struct bitmap *bm, void *buf,
                      size_t bufsize)
 {
+    struct npc_slot *s;
     int res;
 
-    if (!key || !npf_buf || npf_state != NPF_READY || npf_key != key
+    if (!key || !npf_buf)
+        return ARTCACHE_NP_NOTYET;
+    s = npc_find(key);
+    if (s)
+    {
+        res = s->res;
+        if (res == ARTCACHE_OK)
+        {
+            if (bufsize < ARTCACHE_NP_ONE_READ || !bm)
+                return ARTCACHE_ERR;
+            memcpy(buf, (char *)core_get_data(npc_h) + (s - npc) * NPC_BYTES,
+                   ARTCACHE_NP_ONE_READ);
+            memset(bm, 0, sizeof(*bm));
+            bm->width = s->w;
+            bm->height = s->h;
+            bm->format = FORMAT_NATIVE;
+            bm->data = (unsigned char *)buf + s->off;
+        }
+        UPDATE_TRACE("art npf take key=" KEYFMT " res=%d", KEYARG(key), res);
+        return res;
+    }
+    if (npf_state != NPF_READY || npf_key != key
         || npf_seq != commit_seq || npf_usb != panel_seq)
         return ARTCACHE_NP_NOTYET;
     res = npf_res;
@@ -2268,14 +2411,84 @@ static bool win_knob(const char *name, const char *val)
 /* "pool": only the pool answers; "built" (ipodui-np-sharp-*): only
  * npcover.pak answers, here and in the builder's look (npr_have()) */
 #define WIN_NO_DEFAULT()    (win_knob("IPODUI_NP_NO_PANEL", "pool") \
-                             || win_knob("IPODUI_NP_NO_PANEL", "built"))
-#define WIN_NO_POOL()       win_knob("IPODUI_NP_NO_PANEL", "built")
-#define WIN_NO_NPC()        win_knob("IPODUI_NP_NO_PANEL", "pool")
+                             || win_knob("IPODUI_NP_NO_PANEL", "built") \
+                             || win_knob("IPODUI_NP_NO_PANEL", "all"))
+#define WIN_NO_POOL()       (win_knob("IPODUI_NP_NO_PANEL", "built") \
+                             || win_knob("IPODUI_NP_NO_PANEL", "all"))
+#define WIN_NO_NPC()        (win_knob("IPODUI_NP_NO_PANEL", "pool") \
+                             || win_knob("IPODUI_NP_NO_PANEL", "all"))
 #else
 #define WIN_NO_DEFAULT()    false
 #define WIN_NO_POOL()       false
 #define WIN_NO_NPC()        false
 #endif
+
+/* only panelall.pak answers ("all"), or never when another one is asked */
+#ifdef SIMULATOR
+#define WIN_NO_EVERY()      (win_knob("IPODUI_NP_NO_PANEL", NULL) \
+                             && !win_knob("IPODUI_NP_NO_PANEL", "all"))
+#else
+#define WIN_NO_EVERY()      false
+#endif
+
+/* panelall.idx: entry i is slot i of panelall.pak. The slot's own tag
+ * (key) is checked by every reader, so an entry that outlived its pixels
+ * reads as no cover */
+#define EVERY_MAGIC 0x45504149u     /* "IAPE" */
+struct every_ent {
+    uint64_t key;
+    uint32_t mtime, src_crc, src_size;
+    uint32_t state;                 /* ARTREC_*; not OK: undecodable */
+    uint32_t magic;                 /* EVERY_MAGIC ^ w << 16 ^ h */
+    uint32_t crc;                   /* of the bytes before it */
+};
+typedef char every_ent_size[sizeof(struct every_ent) == 32 ? 1 : -1];
+
+static uint32_t every_crc(const struct every_ent *e)
+{
+    return artfmt_crc_end(artfmt_crc(ARTFMT_CRC_INIT, e,
+                                     offsetof(struct every_ent, crc)));
+}
+
+static uint32_t every_magic(void)
+{
+    return EVERY_MAGIC ^ (uint32_t)panel.w << 16 ^ (uint32_t)panel.h;
+}
+
+static bool every_ok(const struct every_ent *e)
+{
+    return e->magic == every_magic() && e->crc == every_crc(e);
+}
+
+/* The slot of key's cover (read through buf), -1 none, -2 I/O */
+static int every_find(uint64_t key, void *buf, size_t size)
+{
+    const struct every_ent *e = buf;
+    const int want = size / sizeof(*e);
+    int fd = open(F_EVERYX, O_RDONLY);
+    int first = 0, got, i, slot = -1;
+
+    if (fd < 0)
+        return errno == ENOENT ? -1 : -2;
+    do
+    {
+        ssize_t r = read(fd, buf, want * sizeof(*e));
+
+        if (r < 0)
+        {
+            slot = -2;
+            break;
+        }
+        got = r / sizeof(*e);
+        for (i = 0; i < got && slot < 0; i++)
+            if (e[i].key == key && e[i].state == ARTREC_OK
+                && every_ok(&e[i]))
+                slot = first + i;
+        first += got;
+    } while (slot < 0 && got == want);
+    close(fd);
+    return slot;
+}
 
 /* npcover.pak's header: 1 read and valid, 0 none (no file, or a front
  * not yet written: nothing rendered), -1 neither */
@@ -2311,7 +2524,7 @@ int artcache_panel_window(uint64_t key, int x0, int y0, int w, int h,
     const char *path = NULL, *from = "none";
     char *sb;
     off_t off;
-    int k, fd, y, seq, nseq, rows;
+    int k, fd, y, seq, nseq, rows, slot = -1;
     bool ok, sure = true;           /* every lookup conclusive */
 
     if (!rblk || !key || !dst || !scratch || x0 < 0 || y0 < 0 || w <= 0
@@ -2387,7 +2600,20 @@ int artcache_panel_window(uint64_t key, int x0, int y0, int w, int h,
                 break;
             }
     }
-    /* 3: npcover.pak (np-sharp) */
+    /* 3: every album's (run_every()) */
+    if (!path && !WIN_NO_EVERY())
+    {
+        k = every_find(key, sb, size);
+        if (k == -2)
+            sure = false;
+        if (k >= 0)
+        {
+            slot = k;
+            path = F_EVERY;
+            from = "all";
+        }
+    }
+    /* 4: npcover.pak (np-sharp) */
     if (!path && !WIN_NO_NPC())
     {
         struct artpanel_hdr *ph = (struct artpanel_hdr *)sb;
@@ -2416,8 +2642,9 @@ int artcache_panel_window(uint64_t key, int x0, int y0, int w, int h,
                      ARTCACHE_PENDING, (int)sure);
         return ARTCACHE_PENDING;
     }
-    /* 3: the window, then the tag */
-    off = artpanel_slot_offset(panel_slot_bytes, e.slot);
+    /* the window, then the tag */
+    off = artpanel_slot_offset(panel_slot_bytes, slot >= 0 ? (uint32_t)slot
+                                                           : e.slot);
     rows = (int)(size / row);
     fd = open(path, O_RDONLY);
     ok = fd >= 0;
@@ -2620,6 +2847,7 @@ void artcache_note_idle(void)
 {
     tagcache_quiet_kick();          /* P19 19-1a: the windows' idle edge */
     if (art_thread_id && (idle_wait || chapters_owed || books_owed
+                          || (every_owed && every_window())
                           || (npr_key && npr_place())))
         art_post(ART_Q_IDLE);
     park_wake();                    /* review L5 */
@@ -2673,15 +2901,27 @@ static void fill_event(unsigned short id, void *data)
     }
 }
 
+/* the next track's tags are in (storage is up: they were just read): its
+ * cover now, not only once the whole buffer is full */
+static void next_id3_event(unsigned short id, void *data)
+{
+    (void)id; (void)data;
+    if (art_thread_id && npf_buf && npc_h > 0)
+    {
+        npf_fill = true;
+        npf_post();
+    }
+}
+
 /* Playback stopped or paused (audio thread): the work kept for the
  * stop can run, or the builder waiting for an idle user may run now; the
  * thread blocks until then instead of polling. No post otherwise. */
 static void idle_event(unsigned short id, void *data)
 {
     (void)id; (void)data;
-    if (art_thread_id && (gc_owed || chapters_owed || books_owed
+    if (art_thread_id && (gc_owed || syn_owed || chapters_owed || books_owed
                           || chap_later || idle_wait
-                          || ((regroup_owed || pool_owed) && regroup_window())
+                          || work_due()
                           || sig_due() || (npr_key && npr_place())))
         art_post(ART_Q_IDLE);
     park_wake();                    /* review L5: a pause or stop */
@@ -2711,7 +2951,7 @@ void artcache_maint_poll_stopped(void)
 {
     static bool was;
     bool now = art_thread_id
-               && (((regroup_owed || pool_owed) && regroup_window()) || sig_due());
+               && (work_due() || sig_due());
 
     if (now && !was)
         art_post(ART_Q_IDLE);
@@ -2721,7 +2961,7 @@ void artcache_maint_poll_stopped(void)
 /* #92/#90: maintenance the builder owes a window (the regroup) */
 bool artcache_maint_owed(void)
 {
-    return regroup_owed || sig_owed || pool_owed;
+    return regroup_owed || sig_owed || pool_owed || every_owed;
 }
 
 /* #100: maint_poll() (once a second, any audio state): a rotation due
@@ -2807,6 +3047,11 @@ bool artcache_poll_due(long *at)
 static void npr_track_event(unsigned short id, void *data)
 {
     (void)id; (void)data;
+    if (art_thread_id && npf_buf && npc_h > 0)
+    {
+        npf_fill = true;            /* one song on: one more to read */
+        npf_post();
+    }
     if (charger_inserted())
         tagcache_quiet_kick();
 }
@@ -3306,7 +3551,7 @@ static bool pass_begin(struct bwork *w)
             static const char *const heal[] = {
                 F_PANELS, F_PANELS_PREV, F_POOL, F_POOLX, F_POOLX_PREV,
                 F_PAK, F_NPCOVER, F_INDEX, F_INDEX_PREV, F_BPAK, F_BIDX,
-                F_BIDX_PREV,
+                F_BIDX_PREV, F_EVERY, F_EVERYX,
             };
 
             for (unsigned i = 0; i < ARRAYLEN(heal); i++)
@@ -3444,19 +3689,28 @@ unavailable:
  * changed (syncart_check(): four 8 KB reads into the idle decode block);
  * after a sync or a library change it is built again from the album
  * table's representatives: a transient block (syncart_need(), ~32 B an
- * album + 48 KB), only while audio is stopped (allocated right after the
- * check, no yield between: device-reality 2), freed before the pass goes
- * on; playback or USB stops the build at its next pace point and the
- * next pass tries again. A rebuild makes this pass re-check every album
+ * album + 48 KB). The decode block is that block when it is large enough
+ * (some 1,000 albums): nothing is allocated, and the build runs while
+ * music plays and waits for the library or the user as any album does.
+ * A larger library's is allocated, only while audio is stopped (right
+ * after the check, no yield between: device-reality 2), and freed before
+ * the pass goes on; playback, the library or USB stops that build at its
+ * next pace point, and a pass runs again at the next stop (syn_owed). A
+ * rebuild makes this pass re-check every album
  * (w->sweep): a sync may have added, moved or replaced covers. */
 static bool resolve(struct bwork *w, const struct artalb_rec *t);
+static bool syn_lent;           /* the build has a block of its own */
+
 static bool syn_go(void)
 {
+    if (stopped || usb_owns_disk()
+        || bw->db_gen != tagcache_ui_generation())
+        return false;
+    if (!syn_lent)
+        return true;
     /* #276: a library build stops the map's build (its block back at
      * once; owed, it runs again in a later pass) */
-    return !stopped && !usb_owns_disk() && !audio_status()
-           && pause_count <= 0 && bw->db_gen == tagcache_ui_generation()
-           && !lib_busy();
+    return !audio_status() && pause_count <= 0 && !lib_busy();
 }
 
 /* the build's pace point: a yield, then (the user on) a wait in short
@@ -3469,7 +3723,8 @@ static bool syn_pace(void)
     pace_nodefer = true;
     ART_PACE();
     pace_nodefer = false;
-    while (syn_go() && pace_input())
+    /* (the decode block: the library and a pause are waited for here) */
+    while (syn_go() && (pace_input() || lib_busy() || pause_count > 0))
     {
         int hw;
 
@@ -3522,8 +3777,9 @@ static void syncart_pass(struct bwork *w)
     long t0 = current_tick;
     size_t need;
     void *blk;
-    int rc, h;
+    int rc, h = 0;
 
+    syn_owed = false;
     syncart_forget();
     blk = core_get_data_pinned(w->dec);
     rc = syncart_check(commit, blk, w->dec_bytes);
@@ -3542,24 +3798,32 @@ static void syncart_pass(struct bwork *w)
         return;
     }
     need = syncart_need(w->thdr.n_albums);
-    if (audio_status())
+    syn_lent = need > w->dec_bytes;
+    if (syn_lent)
     {
-        UPDATE_TRACE("art syncdb wait bytes=%lu", (unsigned long)need);
-        return;                     /* the old map (if any) stays */
+        if (audio_status())
+        {
+            syn_owed = true;
+            ui_log("art", "syncdb wait bytes=%lu", (unsigned long)need);
+            return;                 /* the old map (if any) stays */
+        }
+        h = core_alloc(need);
+        if (h <= 0)
+        {
+            ui_log("art", "syncdb alloc failed bytes=%lu",
+                   (unsigned long)need);
+            return;
+        }
     }
-    h = core_alloc(need);
-    if (h <= 0)
-    {
-        ui_log("art", "syncdb alloc failed bytes=%lu", (unsigned long)need);
-        return;
-    }
-    blk = core_get_data_pinned(h);
+    blk = core_get_data_pinned(syn_lent ? h : w->dec);
     w->syn_first = 0;
     w->tn = 0;
     rc = syncart_build(commit, w->thdr.n_albums, syn_path_of, w, blk, need,
                        syn_pace, &st);
     core_put_data_pinned(blk);
-    core_free(h);
+    if (syn_lent)
+        core_free(h);
+    syn_owed = rc == SYNCART_STOPPED;
     w->tn = w->ti = 0;              /* next_album() starts at the top */
     w->tfirst = 0;
     syncart_forget();
@@ -3799,6 +4063,27 @@ static bool poster_file(struct bwork *w)
 }
 #endif
 
+#ifdef HAVE_BCMFW_VIDEO
+/* A synced video's poster: its folder holds no image files (S1 below) and a
+ * sync renames it, so <file size in hex>.jpg in /.rockbox/posters, which a
+ * computer fills. One open and one lookup, only for a video with no other art. */
+static bool synced_poster(struct bwork *w)
+{
+    int fd = open(w->path, O_RDONLY);
+    off_t size;
+
+    if (fd < 0)
+        return false;
+    size = ffilesize(fd);
+    close(fd);
+    if (size <= 0)
+        return false;
+    snprintf(w->src, sizeof(w->src), ROCKBOX_DIR "/posters/%08lx.jpg",
+             (unsigned long)size);
+    return file_exists(w->src);
+}
+#endif
+
 /* #225 S1: a track a sync app copied in (under iPod_Control/Music, not
  * our own link folder, which is never indexed): its folders (F00..F49)
  * never hold image files, by construction, so the image-file search is
@@ -3818,7 +4103,11 @@ static bool synced_track(const char *path)
 static bool find_file(struct bwork *w, bool from_tags)
 {
     if (synced_track(w->path))
+#ifdef HAVE_BCMFW_VIDEO
+        return w->vid && synced_poster(w);
+#else
         return false;
+#endif
     if (from_tags)
     {
         memset(&w->id3, 0, sizeof(w->id3));
@@ -4062,6 +4351,86 @@ static bool thumb_fitted(struct bwork *w, void *dbuf, int fd, off_t off,
         memcpy(out + (f.y + y) * W + f.x, pix + y * f.w,
                f.w * sizeof(fb_data));
     return true;
+}
+
+#ifdef HAVE_ART_BCM
+static int bcm_fit(struct bwork *w, void *dbuf, int fd, off_t off,
+                   unsigned long len, int type, int aaflags, int sw, int sh);
+#endif
+
+/* An album's thumbnail from its Now Playing box: the source is decoded
+ * once, to the box (142 px, on the BCM when it can), and shrunk here; the
+ * box stays in the decode block for np_write(), which used to decode the
+ * same file again. 1 done, 0 failed or deferred (as decode_run()'s
+ * false), -1 not this way: the thumbnail's own decode. */
+static int thumb_from_box(struct bwork *w, void *dbuf, int fd, off_t off,
+                          unsigned long len, int type, int aaflags,
+                          int sw, int sh)
+{
+    const struct artcache_dim box = artcache_sizes[ARTCACHE_NOWPLAYING];
+    const int W = w->tw, H = w->th;
+    const int fmt = FORMAT_NATIVE | FORMAT_DITHER | FORMAT_RESIZE;
+    struct artcache_fit f;
+    struct bitmap bm;
+    fb_data *out = (fb_data *)slot_buf(w), *pix;
+    uint8_t *end;
+    int rc = -1, y;
+
+    artcache_fit_rect(sw, sh, box.w, box.h, &w->fitted);
+    artcache_fit_rect(sw, sh, W, H, &f);
+    if (w->fitted.w < f.w || w->fitted.h < f.h)
+        return -1;
+#ifdef HAVE_ART_BCM
+    w->bcm = true;
+    w->bcm_key = w->syn_key;
+    rc = bcm_fit(w, dbuf, fd, off, len, type, aaflags, sw, sh);
+    w->bcm = false;
+    if (rc == 0)
+        return 0;
+#endif
+    if (rc < 0)
+    {
+        rc = img_decode(dbuf, &bm, fd, off, len, type, aaflags,
+                        w->fitted.w, w->fitted.h, fmt, NULL);
+        if (rc <= 0 || bm.width != w->fitted.w || bm.height != w->fitted.h)
+            return 0;
+        w->out_off = (char *)bm.data - (char *)dbuf;
+    }
+    pix = (fb_data *)((char *)dbuf + w->out_off);
+    end = (uint8_t *)(pix + w->fitted.w * w->fitted.h);
+    if (W - f.w <= 2 && H - f.h <= 2)
+    {
+        /* near square: the slot filled, the edge cropped, as below */
+        int dw = W, dh = H;
+
+        if ((long)sw * H >= (long)sh * W)
+            dw = ((long)sw * H + sh - 1) / sh;
+        else
+            dh = ((long)sh * W + sw - 1) / sw;
+        if (!artshrink(out, (dw - W) / 2, (dh - H) / 2, W, H, dw, dh, pix,
+                       w->fitted.w, w->fitted.h, art_gate_yield))
+            return -1;
+    }
+    else
+    {
+        /* on its blurred bars (thumb_fitted()), both after the box */
+        fb_data *mid = (fb_data *)end;
+        uint8_t *scratch = (uint8_t *)(mid + f.w * f.h);
+
+        if (scratch + ARTBLUR_SCRATCH(W, H) > (uint8_t *)dbuf + w->dec_bytes
+            || !artshrink(mid, 0, 0, f.w, f.h, f.w, f.h, pix, w->fitted.w,
+                          w->fitted.h, art_gate_yield))
+            return -1;
+        artblur_fill(out, W, H, mid, f.w, f.h, scratch, art_gate_yield);
+        for (y = 0; y < f.h; y++)
+            memcpy(out + (f.y + y) * W + f.x, mid + y * f.w,
+                   f.w * sizeof(fb_data));
+    }
+    w->box_ok = true;
+    w->box_key = w->syn_key;
+    UPDATE_TRACE("art thumb from box key=" KEYFMT " w=%d h=%d",
+                 KEYARG(w->box_key), w->fitted.w, w->fitted.h);
+    return 1;
 }
 
 /* --- panels, decoded in bands (#58) ------------------------------------ *
@@ -4716,8 +5085,10 @@ static int bcm_panel(struct bwork *w, void *dbuf, int fd, off_t off,
     }
     t1 = current_tick;
     /* the end state: the slot stays, the resident panel the drift and the
-     * Now Playing row BLIT (no read-back on their path) */
-    art_bcm_keep();
+     * Now Playing row BLIT (no read-back on their path); a panel built
+     * ahead is read back and freed */
+    if (!w->ps_bg)
+        art_bcm_keep();
     if (w->ps_resident)
     {
         art_bcm_release();
@@ -4856,6 +5227,12 @@ static bool decode_run(struct bwork *w, void *dbuf, int fd, off_t off,
         return true;
     }
 
+    /* 2 (an album's thumbnail): with its Now Playing box, one decode */
+    if (w->box_want && !w->stream && type == AA_TYPE_JPG
+        && (rc = thumb_from_box(w, dbuf, fd, off, len, type, aaflags, sw,
+                                sh)) >= 0)
+        return rc > 0;
+
     /* 2 (a thumbnail of non-square art, P6 owner): fitted on bars */
     if (!w->stream && thumb_fitted(w, dbuf, fd, off, len, type, aaflags,
                                      sw, sh, &rc))
@@ -4962,6 +5339,7 @@ static bool decode(struct bwork *w, int fd, off_t off, unsigned long len,
     int st = audio_status();
     bool ok;
 
+    w->box_ok = false;              /* the decode block is overwritten */
     /* stopped, or paused on the charger or with the user idle (short
      * bursts that let the disk sleep, owner 2026-10-19): never while
      * audio plays (#58) */
@@ -5191,12 +5569,23 @@ static bool source_unchanged(struct bwork *w, const struct artcache_rec *old)
 
         if (old->src_kind == ARTSRC_SYNCDB)
             return syn && syn_same(w, old);
+#ifdef HAVE_BCMFW_VIDEO
+        /* a video with no usable art so far: its poster may have come, or
+         * its covr may be one an older version refused */
+        if (w->vid && !syn && old->src_kind == ARTSRC_FILE)
+            goto image_file;
+        if (w->vid && old->state != ARTREC_OK)
+            return false;
+#endif
         /* embedded or none: a synced cover found now wins (an image
          * file never: S1) */
         return !syn && old->src_kind != ARTSRC_FILE;
     }
     if (old->src_kind == ARTSRC_EMBEDDED && prefer_emb)
         return true;                /* no file would win: no search */
+#ifdef HAVE_BCMFW_VIDEO
+image_file:
+#endif
     ART_PACE();
     found = find_file(w, true);
     ART_PACE();
@@ -5482,6 +5871,8 @@ static int source_decode(struct bwork *w, struct artcache_rec *rec)
      * panel set's 300 px panels, which take the embedded art when there
      * is some (w->panel_emb); the other one if the first fails */
     syn = syn_find(w);
+    if (syn)
+        file = false;               /* w->src names the synced image now */
     if (syn && !(w->panel_emb && emb))
     {
         ok = try_syncdb(w, rec, emb);
@@ -5604,7 +5995,10 @@ static bool np_write(struct bwork *w, artcache_key_t key, int fd, off_t off,
     w->bcm_key = key;
 #endif
     dbuf = core_get_data_pinned(w->dec);
-    ok = decode_pinned(w, dbuf, fd, off, len, type, aaflags);
+    /* the thumbnail's decode left the box here (thumb_from_box()) */
+    ok = (w->box_ok && w->box_key == key)
+         || decode_pinned(w, dbuf, fd, off, len, type, aaflags);
+    w->box_ok = false;              /* composed over, or never this one's */
     ART_PACE();
     /* the box's CRC: the same on either side (19-6; trace only) */
     if (ok)
@@ -5664,11 +6058,16 @@ static bool np_bundle(struct bwork *w, artcache_key_t key,
         return false;
     }
     w->syn_key = key;
-    fd = source_open(w, rec, &off, &len, &aaflags);
-    if (fd < 0)
-        return false;
-    ok = np_write(w, key, fd, off, len, artrec_src_type(rec), aaflags);
-    close(fd);
+    if (w->box_ok && w->box_key == key)
+        ok = np_write(w, key, -1, 0, 0, artrec_src_type(rec), 0);
+    else
+    {
+        fd = source_open(w, rec, &off, &len, &aaflags);
+        if (fd < 0)
+            return false;
+        ok = np_write(w, key, fd, off, len, artrec_src_type(rec), aaflags);
+        close(fd);
+    }
     if (!ok && !w->lit)
     {
         w->failed = true;
@@ -5739,6 +6138,7 @@ static int album_try(struct bwork *w, const struct artalb_rec *t,
     bool have_old, local_repair = false, io_err;
     int st;
 
+    w->box_ok = false;              /* only this album's own box counts */
     for (st = 0; st < ART_HINTS; st++)
         if (repair_keys[st] == t->key)
             local_repair = true;
@@ -5797,7 +6197,9 @@ static int album_try(struct bwork *w, const struct artalb_rec *t,
             chap_stale = true;      /* its chapter pass runs again */
     }
     ART_PACE();
+    w->box_want = true;
     st = source_decode(w, rec);
+    w->box_want = false;
     ART_PACE();
     if (st < 0 || (st == ARTREC_FAILED && !w->source_terminal))
     {
@@ -6228,7 +6630,20 @@ static int panel_stream(struct bwork *w, artcache_key_t key,
      * 200 px image when the track has none */
     w->panel_emb = true;
     w->syn_key = key;
+#ifdef HAVE_ART_BCM
+    /* a panel built ahead: the BCM's too when it is up and no playing
+     * album's panel would have to leave it (the CPU takes 1-2 s, 15 at
+     * worst); np-sharp marks its own (npr_decode_bcm()) */
+    w->ps_bg = !w->bcm && strcmp(path, F_NPCOVER) && !art_bcm_np_is_shown()
+               && (!art_bcm_resident_key() || !audio_status());
+    if (w->ps_bg)
+        w->bcm = true;
+#endif
     st = source_decode(w, r);
+#ifdef HAVE_ART_BCM
+    if (w->ps_bg)
+        w->bcm = w->ps_bg = false;
+#endif
     w->panel_emb = false;
     if (w->ps_io_err || w->lit)
         st = w->lit ? PANEL_DEFERRED : -1;
@@ -6788,13 +7203,13 @@ static artcache_key_t npr_track(struct bwork *w)
     return np_pb_seq() == before ? key : 0;
 }
 
-/* npcover.pak's slot 's' ends in key's tag (16 bytes) */
-static bool npc_tag_ok(uint32_t s, artcache_key_t key)
+/* slot 's' of 'path' ends in key's tag (16 bytes) */
+static bool slot_tag_ok(const char *path, uint32_t s, artcache_key_t key)
 {
     off_t at = artpanel_slot_offset(panel_slot_bytes, s)
                + (off_t)panel.w * panel.h * sizeof(fb_data);
     struct artpak_tag tag;
-    int fd = open(F_NPCOVER, O_RDONLY);
+    int fd = open(path, O_RDONLY);
     bool ok = fd >= 0
               && lseek(fd, at, SEEK_SET) == at
               && read(fd, &tag, sizeof(tag)) == (ssize_t)sizeof(tag)
@@ -6831,8 +7246,12 @@ static const char *npr_have(struct bwork *w, artcache_key_t key)
             if (p->ent[k].key == key && p->ent[k].state == ARTREC_OK)
                 return "pool";
     }
+    if (!WIN_NO_EVERY()
+        && (k = every_find(key, w->page, sizeof(w->page))) >= 0
+        && slot_tag_ok(F_EVERY, k, key))
+        return "all";
     if (npc_header_ex(ph) > 0 && (k = artnpc_find(ph, key)) >= 0
-        && npc_tag_ok(ph->ent[k].slot, key))
+        && slot_tag_ok(F_NPCOVER, ph->ent[k].slot, key))
         return "npcover";           /* (a slot whose tag is not key's:
                                        rendered again, its entry replaced) */
     return NULL;
@@ -7066,6 +7485,26 @@ static void npr_run(struct bwork *w)
  * start), as the signature fill's */
 static long pool_fail_input = -1, pool_fail_pause = -2;
 
+/* Where panelall.pak may be built: the maintenance window, and on solid
+ * storage any time the user is idle (the screen dark), song or no song,
+ * as run_panels() works: there is no disk to keep spinning, and a library
+ * has its covers within its first hour. */
+#define EVERY_BOOT_TICKS (30*HZ)
+
+static bool every_window(void)
+{
+    return regroup_window()
+           || (ata_disk_isssd() && !sleep_hold && user_idle()
+               && TIME_AFTER(current_tick, (long)EVERY_BOOT_TICKS));
+}
+
+/* a job's window is open and it has work */
+static bool work_due(void)
+{
+    return ((regroup_owed || pool_owed) && regroup_window())
+           || (every_owed && every_window());
+}
+
 static bool pool_window_failed(void)
 {
     return last_input == pool_fail_input
@@ -7264,6 +7703,235 @@ static int run_pool(struct bwork *w, int npset)
      * decodes of an idle window, on the device too */
     if (built != 0)
         ui_log("art", "pool built=%d owed=%d cap=%d", built, (int)owed, cap);
+    return ev;
+}
+
+/* ---- every album's cover ------------------------------------------------- *
+ * The panel sets hold at most 160 covers, so in a bigger library most
+ * playing albums had none and the main menu's Now Playing row stood on a
+ * stretched stand-in: on battery npcover.pak is not rendered while a song
+ * plays. With the room for it (pool_cap()), every music album gets its
+ * 300 px cover in panelall.pak: built after the pool, in the same
+ * maintenance windows only, EVERY_STEP a pass. An album's slot is its own
+ * from then on: rewritten in place when its cover changed (the old tag
+ * goes first), the entry written after the slot is on disk. Slots of
+ * albums gone from the library stay until they outnumber the rest; then
+ * both files are built again. */
+static bool every_write(uint32_t slot, struct every_ent *e)
+{
+    const off_t at = (off_t)slot * sizeof(*e);
+    int fd = open(F_EVERYX, O_WRONLY | O_CREAT, 0666);
+    bool ok;
+
+    if (fd < 0)
+        return false;
+    e->magic = every_magic();
+    e->crc = every_crc(e);
+    ok = lseek(fd, at, SEEK_SET) == at
+         && write(fd, e, sizeof(*e)) == (ssize_t)sizeof(*e)
+         && fsync(fd) == 0;
+    ok = close(fd) == 0 && ok;
+    npc_seq += 2;                   /* a row showing its stand-in looks */
+    return ok;
+}
+
+/* The entries of panelall.idx (0: none), -1 on error; panelall.pak is
+ * there with its front after it */
+static int every_count(struct bwork *w)
+{
+    int fd = open(F_EVERYX, O_RDONLY);
+    off_t bytes = 0;
+    bool ok;
+
+    if (fd >= 0)
+    {
+        bytes = ffilesize(fd);
+        close(fd);
+    }
+    else if (errno != ENOENT)
+        return -1;
+    fd = open(F_EVERY, O_WRONLY | O_CREAT, 0666);
+    ok = fd >= 0;
+    if (ok && ffilesize(fd) < ARTPANEL_HDR_BYTES)
+    {
+        memset(w->page, 0, ARTPANEL_HDR_BYTES);
+        ok = write(fd, w->page, ARTPANEL_HDR_BYTES) == ARTPANEL_HDR_BYTES;
+    }
+    if (fd >= 0)
+        ok = close(fd) == 0 && ok;
+    return ok ? (int)(bytes / sizeof(struct every_ent)) : -1;
+}
+
+/* trec[0..got-1]: at[i] the album's slot (-1: none yet), sig[] the tags
+ * and the source it was built from; false on I/O. Its own frame, as
+ * pool_scan() */
+static bool __attribute__((noinline))
+every_scan(struct bwork *w, int got, int n_ent, int16_t *at, uint32_t *sig)
+{
+    const struct every_ent *e = (const struct every_ent *)w->page;
+    const int want = sizeof(w->page) / sizeof(*e);
+    int fd, first, i, k, n;
+    bool ok = true;
+
+    for (i = 0; i < got; i++)
+    {
+        at[i] = -1;
+        sig[i * 2] = sig[i * 2 + 1] = 0;
+    }
+    if (!n_ent)
+        return true;
+    fd = open(F_EVERYX, O_RDONLY);
+    if (fd < 0)
+        return false;
+    for (first = 0; ok && first < n_ent; first += want)
+    {
+        ART_PACE();
+        n = MIN(want, n_ent - first);
+        ok = read(fd, w->page, n * sizeof(*e)) == (ssize_t)(n * sizeof(*e));
+        for (k = 0; ok && k < n; k++)
+        {
+            if (!every_ok(&e[k]))
+                continue;
+            for (i = 0; i < got; i++)
+                if (w->trec[i].key == e[k].key)
+                {
+                    at[i] = first + k;
+                    sig[i * 2] = e[k].mtime;
+                    sig[i * 2 + 1] = e[k].src_crc ^ e[k].src_size;
+                }
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+/* One cover: 1 built (or found undecodable), -1 I/O, -2 the user is back */
+static int every_build(struct bwork *w, const struct artalb_rec *t,
+                       const struct artcache_rec *idx, uint32_t slot)
+{
+    struct artcache_rec r;
+    struct every_ent e;
+    int st;
+
+    memset(&r, 0, sizeof(r));
+    r.key = t->key;
+    w->lit = false;
+    SIM_LIBWORK("panel");
+    if (!io_go(w, "read", t->key))
+        return -2;
+    if (!resolve(w, t))
+        return -1;
+    ART_PACE();
+    st = panel_stream(w, t->key, F_EVERY, slot, false, true, &r);
+    ART_PACE();
+    UPDATE_TRACE("art every build key=" KEYFMT " slot=%lu state=%d",
+                 KEYARG(t->key), (unsigned long)slot, st);
+    if (st == PANEL_DEFERRED || w->lit)
+        return -2;
+    if (st < 0)
+        return -1;
+    memset(&e, 0, sizeof(e));
+    e.key = t->key;
+    e.mtime = t->max_mtime;
+    e.src_crc = idx->src_crc;       /* #279: the index record's */
+    e.src_size = idx->src_size;
+    e.state = st;
+    return every_write(slot, &e) ? 1 : -1;
+}
+
+static int run_every(struct bwork *w)
+{
+    struct artcache_rec r;
+    int16_t at[TCHUNK];
+    uint32_t sig[TCHUNK * 2];
+    int first = 0, got, i, n_ent, albums = 0, built = 0, ev = 0;
+    bool taken = false, owed = false, stop = false;
+
+    if (pool_owed && regroup_window())
+        return 0;                   /* the pool first */
+    every_owed = false;
+    if (pool_window_failed() || pool_cap() < ARTPOOL_ENTS)
+        return 0;                   /* not this window; no room */
+    n_ent = every_count(w);
+    if (n_ent < 0)
+        return 0;
+    while (!stop)
+    {
+        ART_PACE();
+        got = artalb_read(w->tpath, &w->thdr, first, TCHUNK, w->trec);
+        if (got <= 0 || !every_scan(w, got, n_ent, at, sig))
+            break;
+        for (i = 0; i < got && !stop; i++)
+        {
+            const struct artalb_rec *t = &w->trec[i];
+            uint32_t slot;
+            int rc;
+
+            if (t->flags & (LIBFILE_ALB_VIDEO | LIBFILE_ALB_BOOK))
+                continue;           /* never in Now Playing's row */
+            albums++;
+            if (!artidx_lookup(&w->rd, t->key, &r, NULL)
+                || r.state != ARTREC_OK)
+                continue;           /* no cover (yet) */
+            if (at[i] >= 0 && sig[i * 2] == t->max_mtime
+                && sig[i * 2 + 1] == (r.src_crc ^ r.src_size))
+                continue;
+            slot = at[i] >= 0 ? at[i] : n_ent;
+            if (slot >= EVERY_MAX)
+                continue;
+            stop = true;            /* unless this one gets built */
+            if (built == EVERY_STEP || !every_window() || !io_ok())
+            {
+                owed = true;
+                break;
+            }
+            if (!taken && regroup_window())
+            {
+                if (maint_wanted() || maint_active())
+                    break;          /* that job's publish asks for a pass */
+                if (!maint_take(MAINT_PANELS, 0)
+                    || (audio_status() && !maint_fits(0)))
+                {
+                    pool_window_fail();
+                    break;
+                }
+                taken = true;
+            }
+            rc = every_build(w, t, &r, slot);
+            if (rc == -2)
+                owed = true;
+            else if (rc < 0)
+                pool_window_fail();
+            else
+            {
+                built++;
+                if (slot == (uint32_t)n_ent)
+                    n_ent++;
+                /* a song plays: the gap between albums, and the wait
+                 * while the user is on */
+                ev = taken ? pump(0) : wait_ready(true);
+                owed = ev != 0;
+                stop = owed;
+            }
+        }
+        first += got;
+    }
+    if (taken)
+        maint_done(MAINT_PANELS, !owed || built > 0);
+    if (!stop && got == 0 && n_ent > 2 * albums + 64)
+    {
+        /* mostly albums that are gone */
+        remove(F_EVERYX);
+        remove(F_EVERY);
+        npc_seq += 2;
+        owed = true;
+    }
+    every_owed = owed;
+    if (built)
+        ui_log("art", "every built=%d n=%d owed=%d", built, n_ent,
+               (int)owed);
+    UPDATE_TRACE("art every pass albums=%d n=%d built=%d owed=%d", albums,
+                 n_ent, built, (int)owed);
     return ev;
 }
 
@@ -7467,7 +8135,8 @@ static int run_panels(struct bwork *w)
     if ((regroup_owed || pool_owed) && regroup_window())
         panel_regroup(w);
     ART_PACE();
-    return run_pool(w, n);          /* #100 */
+    ev = run_pool(w, n);            /* #100 */
+    return ev ? ev : run_every(w);
 }
 
 /* ======================================================================= */
@@ -9581,23 +10250,23 @@ static void art_thread(void)
          * work runs at the next idle even past the retry cap */
         if (!want && !stopped
             && (retries != RETRY_CAPPED || (bw->deferred && !bw->fail_line))
-            && ((gc_owed && !playing())
+            && ((gc_owed && !playing()) || syn_due()
                 || (chap_later && maint_window_open()
                     && !maint_declined(MAINT_CHAPTERS))
-                || ((regroup_owed || pool_owed) && regroup_window())
+                || work_due()
                 || sig_due()
                 || ((chapters_owed || books_owed) && !art_hold())))
         {
-            if (sig_due())
+            if (sig_due() || syn_due())
                 resume_gen = -1;    /* #90: the fill needs the walk */
             /* work kept for the stop (H1): a pass does it (the albums
              * are up to date: no source I/O) */
             want = true;
             /* npfix: why a pass follows (device log) */
-            ui_log("art", "again owed gc=%d chl=%d rg=%d pool=%d sig=%d "
+            ui_log("art", "again owed gc=%d chl=%d rg=%d pool=%d ev=%d sig=%d "
                    "ch=%d bk=%d", (int)gc_owed, (int)chap_later,
-                   (int)regroup_owed, (int)pool_owed, (int)sig_owed,
-                   (int)chapters_owed, (int)books_owed);
+                   (int)regroup_owed, (int)pool_owed, (int)every_owed,
+                   (int)sig_owed, (int)chapters_owed, (int)books_owed);
             UPDATE_TRACE("art build resume %s", "stopped");
         }
         /* #100: the panel sets' rotation, at a natural disk wake only
@@ -9757,10 +10426,10 @@ int sim_art_builder_idle(long timeout_ms)
     {
         if (sim_blocked && !stopped && !art_q_waiting()
             && sim_done_gen == tagcache_ui_generation()
-            && !(gc_owed && !playing())
+            && !((gc_owed && !playing()) || syn_due())
             && !(chap_later && maint_window_open()
                     && !maint_declined(MAINT_CHAPTERS))
-            && !((regroup_owed || pool_owed) && regroup_window())
+            && !work_due()
             && !sig_due()
             && !((chapters_owed || books_owed) && !art_hold()))
             return 1;
@@ -10337,6 +11006,7 @@ bool artcache_reserve(void)
         dec_h = stack_h = 0;
         return false;
     }
+    npc_h = core_alloc(NPC_SLOTS * NPC_BYTES);  /* <= 0: done without */
     core_pin(stack_h);              /* a running thread's stack */
     blk = (uint8_t *)ALIGN_UP((uintptr_t)core_get_data(stack_h), 8);
     bw = (struct bwork *)blk;
@@ -10361,6 +11031,7 @@ bool artcache_reserve(void)
     add_event(SYS_EVENT_USB_INSERTED, usb_event);
     add_event(BUFFER_EVENT_FILL_DONE, fill_event);  /* npf (the sim: and
                                                        its disk model) */
+    add_event(PLAYBACK_EVENT_NEXTTRACKID3_AVAILABLE, next_id3_event);
     add_event(PLAYBACK_EVENT_STOP_OR_PAUSE, idle_event);
     add_event(PLAYBACK_EVENT_TRACK_CHANGE, npr_track_event);
     queue_init(&art_queue, true);   /* receives USB / power-off broadcasts */

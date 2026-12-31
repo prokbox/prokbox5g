@@ -1,5 +1,5 @@
 # #180: Now Playing's artist and album lines get the title's marquee
-# (same pacing: 1 s delay, 2 px per 50 ms, 1 s rest, 40 px gap), one
+# (same pacing: 1 s delay, 1 px per 30 ms, 1 s rest, 40 px gap), one
 # line at a time: title -> artist -> album, a lap each, skipping lines
 # that fit; the lines at rest end in "..." (changes-from-7g.md 2.56).
 # On the CPU (F2; the BCM's PAN: ipodui-p19-mq-lines).
@@ -71,17 +71,17 @@ play_files /NPTest/long_all.mp3
 wait 1000
 audio_pause on      # the track is 30 s: hold it while the turns go round
 wheel +1 100        # (input: the light stays on)
-wait 7000
+wait 8500
 wheel -1 100
-wait 7000
+wait 8500
 wheel +1 100
-wait 2500           # the title's lap is done: the artist moves
+wait 3000           # the title's lap is done: the artist moves
 ab_mark c1
 shot c_artist
 wheel -1 100
-wait 7000
+wait 8500
 wheel +1 100
-wait 6000           # the artist's lap is done: the album moves
+wait 7300           # the artist's lap is done: the album moves
 shot c_album
 ab_mark c2
 key MENU

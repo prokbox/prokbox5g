@@ -70,7 +70,7 @@
  *   wheel         volume (np_pb_volume_step), with the volume bar in the
  *                 strip, playing or paused (2 s after the last turn).
  *   SELECT        the bottom-strip overlay (progress, elapsed,
- *                 remaining, chapter ticks); a second SELECT puts the wheel
+ *                 remaining); a second SELECT puts the wheel
  *                 on the scrubber, a third gives it back to the volume.
  *                 Playing, it fades 4 s after the last key (the 7G's
  *                 overlay); paused, it stays.
@@ -146,6 +146,8 @@
 #define BAR_W       (LCD_WIDTH - 2 * BAR_X)
 #define BAR_H       8
 #define BAR_Y       (STRIP_Y + 18)
+#define GROUND      32          /* the strip's greys, 0..255 */
+#define GROUND_EDGE 80
 
 #define VOL_SHOW    (2 * HZ)    /* the volume bar's life after a click */
 #define OV_SHOW     (4 * HZ)    /* playing: the overlay's life after a key */
@@ -199,6 +201,14 @@ static struct {
 static char sim_path[MAX_PATH]; /* tests: the late audio's file, */
 static unsigned long sim_at[2]; /* its elapsed and offset */
 #endif
+
+/* Where the video is, or is on its way to */
+static unsigned long pos_ms(void)
+{
+    unsigned long ms;
+
+    return vplayer_seek_pending(&ms) ? ms : np_pb_elapsed_ms();
+}
 
 /* -- the failure prompt (cold) -------------------------------------------- */
 
@@ -369,12 +379,12 @@ static void verr_show(struct ui_screen *s, int e)
 
 #define PREP_FG LCD_RGBPACK(235, 235, 240)  /* its text (also the tests') */
 
-/* The first play on a unit checks the video chip first (vplayer.h
- * vplayer_check_due(), about a second, once per unit and video image):
- * "Preparing Video..." on the video's black, in the list font, centred.
- * The player keeps this frame over its test pictures (vcheck.h: a
- * full-panel overlay) until the film's first picture replaces it. */
-static void preparing_draw(void)
+/* The start's own frame, on the video's black: "Preparing Video..." in the
+ * list font, centred, while a file's index is built (its first play: 10 to
+ * 20 s for a film); nothing but the black for the video chip's check
+ * (vplayer.h vplayer_check_due(), about a second), whose sessions each
+ * clear the panel: a text there blinked. */
+static void preparing_draw(bool text, bool due)
 {
     const char *s = str(LANG_IPODUI_VIDEO_PREPARING);
     int w = 0, h = 0;
@@ -383,14 +393,19 @@ static void preparing_draw(void)
     lcd_set_viewport(NULL);
     lcd_set_background(LCD_BLACK);
     lcd_clear_display();
-    lcd_setfont(ui_theme->font_ui);
-    lcd_set_drawmode(DRMODE_FG);
-    lcd_set_foreground(PREP_FG);
-    font_getstringsize((const unsigned char *)s, &w, &h, ui_theme->font_ui);
-    lcd_putsxy((LCD_WIDTH - w) / 2, (LCD_HEIGHT - h) / 2, s);
-    lcd_set_drawmode(DRMODE_SOLID);
+    if (text)
+    {
+        lcd_setfont(ui_theme->font_ui);
+        lcd_set_drawmode(DRMODE_FG);
+        lcd_set_foreground(PREP_FG);
+        font_getstringsize((const unsigned char *)s, &w, &h,
+                           ui_theme->font_ui);
+        lcd_putsxy((LCD_WIDTH - w) / 2, (LCD_HEIGHT - h) / 2, s);
+        lcd_set_drawmode(DRMODE_SOLID);
+    }
     lcd_update();
-    UPDATE_TRACE("video preparing due=%d", 1);
+    (void)due;                              /* the trace only */
+    UPDATE_TRACE("video preparing due=%d text=%d", due, text);
 }
 
 /* -- the strip ------------------------------------------------ */
@@ -408,26 +423,47 @@ static void put_text(int x, int y_base, int align, const char *s)
     lcd_putsxy(align < 0 ? x - w : x, y_base - h, s);
 }
 
-static void draw_bar(int fill_px, const struct audiobook_chapters *ab,
-                     unsigned long length)
+/* The strip's ground: one grey under a lit edge.  The panel has only six
+ * greys between the ends a gradient would have here, and they showed as
+ * stripes, dithered 2 x 2 too (a 5.5G, 2026-12-30). */
+static void draw_ground(void)
 {
+    lcd_set_foreground(LCD_RGBPACK(GROUND, GROUND, GROUND));
+    lcd_fillrect(0, STRIP_Y, LCD_WIDTH, STRIP_H);
+    lcd_set_foreground(LCD_RGBPACK(GROUND_EDGE, GROUND_EDGE, GROUND_EDGE));
+    lcd_hline(0, LCD_WIDTH - 1, STRIP_Y);
+}
+
+/* Now Playing's materials for a dark ground: a recessed track in a frame,
+ * the fill a blue gel with its light on top.  No chapter ticks: a film has
+ * dozens (40 in one), which cut the bar into pieces */
+static void draw_bar(int fill_px)
+{
+    static const uint8_t gel[BAR_H][3] = {
+        { 176, 208, 255 }, { 144, 188, 252 }, { 120, 170, 246 },
+        { 96, 150, 238 }, { 48, 108, 212 }, { 48, 106, 208 },
+        { 64, 124, 220 }, { 92, 150, 236 },
+    };
+    static const uint8_t groove[BAR_H] = { 24, 32, 40, 48, 56, 56, 64, 72 };
     int i;
 
-    lcd_set_foreground(LCD_RGBPACK(70, 70, 74));            /* track */
-    lcd_fillrect(BAR_X, BAR_Y, BAR_W, BAR_H);
-    if (fill_px > 0)
-        lcd_gradient_fillrect(BAR_X, BAR_Y, fill_px, BAR_H,
-                              LCD_RGBPACK(120, 170, 245),
-                              LCD_RGBPACK(40, 90, 200));
-    if (ab && length)
+    lcd_set_foreground(LCD_RGBPACK(8, 8, 8));               /* the frame */
+    lcd_drawrect(BAR_X - 1, BAR_Y - 1, BAR_W + 2, BAR_H + 2);
+    lcd_set_foreground(LCD_RGBPACK(80, 80, 80));            /* its lit lip */
+    lcd_hline(BAR_X - 1, BAR_X + BAR_W, BAR_Y + BAR_H + 1);
+    for (i = 0; i < BAR_H; i++)
     {
-        lcd_set_foreground(LCD_RGBPACK(200, 200, 205));
-        for (i = 0; i < ab->chapter_count; i++)
+        if (fill_px > 0)
         {
-            unsigned long ms = ab_ch_start(ab, i);
-            if (ms > 0 && ms < length)
-                lcd_vline(BAR_X + (int)((uint64_t)ms * BAR_W / length),
-                          BAR_Y, BAR_Y + BAR_H - 1);
+            lcd_set_foreground(LCD_RGBPACK(gel[i][0], gel[i][1],
+                                           gel[i][2]));
+            lcd_hline(BAR_X, BAR_X + fill_px - 1, BAR_Y + i);
+        }
+        if (fill_px < BAR_W)
+        {
+            lcd_set_foreground(LCD_RGBPACK(groove[i], groove[i],
+                                           groove[i]));
+            lcd_hline(BAR_X + MAX(fill_px, 0), BAR_X + BAR_W - 1, BAR_Y + i);
         }
     }
 }
@@ -463,14 +499,12 @@ static void draw_strip_pixels(void)
     struct mp3entry *id3 = audio_current_track();
     unsigned long length = id3 ? id3->length : 0;
     unsigned long pos = vs.strip == ST_SCRUB ? vs.scrub_ms
-                                             : np_pb_elapsed_ms();
-    const struct audiobook_chapters *ab = NULL;
+                                             : pos_ms();
     char buf[16];
     int px;
 
     lcd_set_viewport(NULL);
-    lcd_gradient_fillrect(0, STRIP_Y, LCD_WIDTH, STRIP_H,
-                          LCD_RGBPACK(58, 58, 62), LCD_RGBPACK(12, 12, 14));
+    draw_ground();
     lcd_setfont(ui_theme->font_title);
     lcd_set_drawmode(DRMODE_FG);
     lcd_set_foreground(LCD_RGBPACK(235, 235, 240));
@@ -487,18 +521,16 @@ static void draw_strip_pixels(void)
         /* the speakers either side say it is the volume (the 7G's) */
         np_px fg = LCD_RGBPACK(235, 235, 240);
 
-        draw_bar(np_pb_volume_pct() * BAR_W / 100, NULL, 0);
+        draw_bar(np_pb_volume_pct() * BAR_W / 100);
         put_glyph(NPG_SPEAKER, BAR_X - 8, -1, fg, fg);
         put_glyph(NPG_SPEAKER_WAVES, BAR_X + BAR_W + 6, 1, fg, fg);
         return;
     }
-    if (id3 && id3->audiobook && id3->audiobook->chapter_count > 0)
-        ab = id3->audiobook;
     pos = MIN(pos, length ? length : pos);
     vs.shown_sec = (long)(pos / 1000);
     px = length ? (int)((uint64_t)pos * BAR_W / length) : 0;
     vs.shown_px = px;
-    draw_bar(px, ab, length);
+    draw_bar(px);
     if (vs.strip == ST_SCRUB)           /* the scrubber's diamond */
         put_glyph(NPG_DIAMOND, BAR_X + px, 0, LCD_RGBPACK(235, 235, 240),
                   LCD_RGBPACK(0x14, 0x44, 0x96));
@@ -582,6 +614,15 @@ bool ui_video_session(void)
     return vs.owned;
 }
 
+/* The user's seek (the audio's PCM already paused): the picture there goes
+ * up and stands until the video behind it is ready, then the sound starts
+ * with it (vplayer.h). No player any more: the audio alone. */
+static void land(unsigned long ms)
+{
+    if (!vplayer_seek_hold(ms))
+        audio_ff_rewind((long)ms);
+}
+
 /* Chapter skip over playback's table. 1: done; 0: nothing to skip to (no
  * table, or NEXT from the last chapter) */
 static int chapter_skip(int dir)
@@ -594,15 +635,14 @@ static int chapter_skip(int dir)
 
     if (!ab || ab->chapter_count <= 0 || (seq & 1))
         return 0;
-    c = ab_chapter_skip_target(ab, dir, id3->elapsed);
+    c = ab_chapter_skip_target(ab, dir, pos_ms());
     if (c < 0)
         return 0;
     ms = ab_ch_start(ab, c);
     if (np_pb_seq() != seq)
         return 0;                       /* playback rewrote the table */
     audio_pre_ff_rewind();
-    audio_ff_rewind(ms);
-    vplayer_seek(ms);
+    land(ms);
     return 1;
 }
 
@@ -621,12 +661,15 @@ static void spot_owe(void)
 
 static void spot_tick(void)
 {
+    unsigned long at;
+
     if (!vs.paused)
     {
         spot_owe();
         return;
     }
-    if (vs.spot_kept || vs.hold_dir || vs.seek_due)
+    if (vs.spot_kept || vs.hold_dir || vs.seek_due
+        || vplayer_seek_pending(&at))
         return;
     if (!vs.spot_at)
         vs.spot_at = current_tick + HZ / 2;
@@ -649,8 +692,7 @@ static void skip_key(int dir)
     if (dir < 0)
     {
         audio_pre_ff_rewind();
-        audio_ff_rewind(0);             /* no chapters: restart */
-        vplayer_seek(0);
+        land(0);                        /* no chapters: restart */
     }
     else
     {
@@ -710,8 +752,7 @@ static void hold_land(void)
                  pos);
     vs.hold_dir = 0;
     spot_owe();
-    audio_ff_rewind(pos);
-    vplayer_seek(pos);
+    land(pos);
     vs.ov_until = current_tick + OV_SHOW;
     strip_show(ST_OVERLAY);
 }
@@ -720,8 +761,8 @@ static void scrub_apply(void)
 {
     vs.seek_due = false;
     spot_owe();
-    if (np_pb_seek(vs.scrub_ms, np_pb_seq()))
-        vplayer_seek(vs.scrub_ms);
+    if (np_pb_seek_pause(vs.scrub_ms, np_pb_seq()))
+        land(vs.scrub_ms);
 }
 
 /* #262: what a Hold change asks of playback, logged with its time in ms
@@ -783,8 +824,13 @@ void ui_video_play(const char *path, int tc_idx)
      * track's resume point (the track-finish handler) */
     if (audio_status())
         audio_stop();
-    if (vplayer_check_due())
-        preparing_draw();                   /* the check runs in the start */
+    {
+        bool due = vplayer_check_due(), text = vplayer_index_due(path);
+
+        if (due || text)
+            preparing_draw(text, due);      /* both run in the start */
+    }
+    vplayer_start_at(elapsed);
     ok = vplayer_start(path);               /* first: contract 1 */
     memset(&vs, 0, sizeof(vs));
     if (!ok)
@@ -800,6 +846,14 @@ void ui_video_play(const char *path, int tc_idx)
         return;
     }
     vs.owned = true;
+    if (elapsed && vplayer_started_at() != elapsed)
+    {
+        /* sound and picture start together: at the key before the place,
+         * when the pictures from it on would take seconds to decode */
+        elapsed = vplayer_started_at();
+        offset = 0;
+        UPDATE_TRACE("video resume at the key, %lu ms", elapsed);
+    }
     backlight_hold_lit(true);               /* #184: Hold never darkens it */
 #ifdef SIMULATOR
     /* tests (ipodui-340-vstart): /.rockbox/.sim_vaudio_late starts the
@@ -844,8 +898,6 @@ void ui_video_play(const char *path, int tc_idx)
         }
     }
 #endif
-    if (elapsed)
-        vplayer_seek(elapsed);
     if (ui_push(&video_ops, NULL) < 0)
         video_end();                        /* fail entirely: no picture,
                                                no sound */
@@ -1034,7 +1086,7 @@ static enum ui_result video_input(struct ui_screen *s,
                 strip_show(ST_OVERLAY);
             else if (vs.strip == ST_OVERLAY)
             {
-                vs.scrub_ms = np_pb_elapsed_ms();
+                vs.scrub_ms = pos_ms();
                 strip_show(ST_SCRUB);
             }
             else
@@ -1090,7 +1142,7 @@ static enum ui_result video_input(struct ui_screen *s,
                 /* the hold: the strip with its diamond running */
                 vs.hold_dir = dir;
                 vs.hold_start = current_tick;
-                vs.hold_from = np_pb_elapsed_ms();
+                vs.hold_from = pos_ms();
                 vs.scrub_ms = vs.hold_from;
                 vs.seek_due = false;
                 audio_pre_ff_rewind();
@@ -1212,7 +1264,7 @@ static int video_tick(struct ui_screen *s)
             strip_dirty();
     }
     else if (strip_up() && vs.strip == ST_OVERLAY
-             && (long)(np_pb_elapsed_ms() / 1000) != vs.shown_sec)
+             && (long)(pos_ms() / 1000) != vs.shown_sec)
         strip_dirty();                  /* the times follow, once a second */
     if (vs.seek_due && TIME_AFTER(current_tick, vs.seek_at + SCRUB_REST))
         scrub_apply();

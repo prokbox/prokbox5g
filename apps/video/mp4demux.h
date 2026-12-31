@@ -129,6 +129,9 @@ struct mp4_iter
     uint32_t ss_left;
     uint32_t ss_next;           /* next sync sample, 1-based; 0 if none */
     bool all_key;               /* no stss */
+    bool times;                 /* set after init: only the key and, of a
+                                   key sample, pts_us (no stsz or stco
+                                   read) */
 };
 
 /* The smallest scratch mp4_iter_init() accepts: six windows of 64 bytes.

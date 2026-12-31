@@ -93,6 +93,7 @@
  *   docs/phase14a-brief.md 3.3), 8 more sections (38 in all then;
  *   40 with #47's and #230's added ones, where a non-video file has 32):
  *   LIB_MOVIES        ROWS, KEY (title order, sort keys as Songs)
+ *   LIB_MUSICVIDEOS   ROWS, KEY (as LIB_MOVIES)
  *   LIB_TVSHOWS       ROWS, COUNT (episodes), KEY, MTIME, TRACKS (each
  *                     show's episodes ordered season, episode, title;
  *                     seasons derived at open from the show's slice)

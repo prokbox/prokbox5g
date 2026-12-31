@@ -439,7 +439,9 @@ int bvp_overlay_slide(struct bvp *v, uint32_t x, uint32_t y, uint32_t w,
         a[k++] = slide;
     else if (slide & HP_OVL_SLIDE_DOWN)
         a[1] = a[2] = 0;                /* an image without slides: off */
-    return bvp_call(v, HP_OP_OVERLAY, a, k, r, 1, &n, T_SHORT);
+    /* the reply waits for the picture being decoded */
+    return bvp_call(v, HP_OP_OVERLAY, a, k, r, 1, &n,
+                    v->dead_us ? T_OPEN : T_SHORT);
 }
 
 int bvp_overlay(struct bvp *v, uint32_t x, uint32_t y, uint32_t w,
@@ -568,6 +570,15 @@ void bvp_pkt_end(struct bvp *v)
     v->wpos = (p->off + UNITS(p->len) * 64) & (v->sess_fifo_size - 1);
 }
 
+void bvp_unpush(struct bvp *v)
+{
+    if (v->n == v->in_flight)
+        return;
+    v->wpos = v->pkt[(v->head + v->in_flight) % BVP_MAX_PKTS].off;
+    v->n = v->in_flight;
+    v->fill = 0;
+}
+
 uint32_t bvp_unposted(const struct bvp *v)
 {
     return v->n - v->in_flight;
@@ -611,6 +622,38 @@ int bvp_feed(struct bvp *v, int64_t pts_us, uint32_t flags)
     return 0;
 }
 
+/* The stream begins past the FIFO's first BVP_LEAD units.  The image's
+   SDRAM probe (sdram_up.h) writes a word at 0 and one at 0x200 and reads
+   them back, and the first packet's first 32 bytes were still that and an
+   earlier play's on a 5.5G (2026-12-30: a film refused as unsupported, or
+   its parameter sets lost and every picture garbled until a reload), though
+   the host read its own back.  The image takes packets from offset 0 on
+   only, so packets of one byte go there: too short for a start code, so
+   their bytes are never looked at.  A failure is left to the next call:
+   the stream then begins where the last one posted ends. */
+void bvp_lead(struct bvp *v)
+{
+    static const uint32_t none;
+    uint32_t i;
+
+    for (i = 0; i < BVP_LEAD; i++)
+    {
+        if (bvp_pkt_begin(v, 1))
+            return;
+        if (bvp_pkt_write(v, &none, 1))
+        {
+            bvp_pkt_abort(v);
+            return;
+        }
+        bvp_pkt_end(v);
+        if (bvp_feed(v, 0, 0))
+        {
+            bvp_unpush(v);
+            return;
+        }
+    }
+}
+
 /* ---- liveness ---------------------------------------------------------- */
 
 bool bvp_alive(struct bvp *v)
@@ -633,5 +676,6 @@ bool bvp_alive(struct bvp *v)
         else
             v->beat_same++;
     }
-    return v->beat_same < 2 || now - v->beat_at_us < BVP_DEAD_US;
+    return v->beat_same < 2 || now - v->beat_at_us <
+                               (v->dead_us ? v->dead_us : BVP_DEAD_US);
 }

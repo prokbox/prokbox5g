@@ -56,7 +56,7 @@ Bit depth is how finely each moment of sound is stored, and sample rate is how m
 
 | | Original software (1.3) | Rockbox 4.0 | ProkBox5g |
 |---|---|---|---|
-| Putting music on | Synced from iTunes on a computer | Drag and drop over USB | Drag and drop over USB |
+| Putting music on | Synced from iTunes on a computer | Drag and drop over USB | Drag and drop over USB ; or synced by a Mac, once the player's own description is on it |
 | Copying music back off, or sharing it | Only songs bought from the iTunes Store[^off] | Yes, the same way | Yes, the same way |
 | Reads music an iTunes sync already put on the player | Yes | Plays the song files it finds, but not the iTunes library, covers or playlists[^rbitl] | Yes: songs and their covers[^itl] |
 | Adds your music to the original software's library | Not applicable | No | {{< plan 227 >}} |
@@ -70,6 +70,7 @@ Bit depth is how finely each moment of sound is stored, and sample rate is how m
 | Browse by folder | No | Yes | No |
 | On-The-Go playlist, made on the player | Yes | A similar running playlist | Yes |
 | Smart playlists (most played, recently played) | Yes, made in iTunes | Most played and recently played lists | {{< plan 139 >}} |
+| Playlists synced by iTunes | Yes | No | Yes, without their videos; read again after each sync |
 | Playlist files (.m3u) | No | Yes | Yes, from the Playlists folder at the top level of the player |
 
 ## Album art and Album Flow

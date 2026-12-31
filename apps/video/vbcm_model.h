@@ -116,6 +116,9 @@ struct vbm
 
     /* faults */
     bool hang;                  /* stops answering and beating */
+    uint32_t key_us;            /* a key picture, with no beat inside it
+                                   (silicon); 0: as decode_us */
+    uint32_t quiet_from, quiet_to;  /* the last one of those */
     bool no_protocol;           /* the header stays zero */
     uint32_t major;             /* 0: ours */
     uint32_t die_after;         /* hang after this many packets, 0 never */
@@ -222,6 +225,12 @@ struct vbm
     bool no_pic;                /* knob: every packet taken that way,
                                    whatever the host did (an image or a
                                    path that decodes nothing) */
+    bool old_line;              /* knob: as a 5.5G, the first packet to read
+                                   the lines the SDRAM probe wrote (0 and,
+                                   assumed, 0x200) finds its word and an
+                                   earlier play's bytes there */
+    bool line_held[2];          /* old_line: not read yet */
+    uint8_t line[2][32];
 };
 
 #define VBM_SCRATCH     0x100000    /* one packet, unwrapped */

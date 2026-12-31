@@ -42,7 +42,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
 out=${ARTSRC_OUT:-$top/build/artsrc}
 src=${ARTSRC_FROM:-$top/apps/ipodui/artcache.c}
-fns="synced_track poster_file find_file syn_find source_unchanged
+fns="synced_track poster_file synced_poster find_file syn_find source_unchanged
      source_sig png_folder source_decode"
 rm -rf "$out"
 mkdir -p "$out/inc"
@@ -61,9 +61,9 @@ ARTFLAGS="-I$top/tests/walkcache/artshim -DHAVE_ALBUMART -DHAVE_JPEG"
 } >"$out/artmisc.c"
 # the functions under test, as they are, in the order they need
 for f in $fns; do
-    [ "$f" = poster_file ] && echo '#ifdef HAVE_BCMFW_VIDEO'
+    case $f in *poster*) echo '#ifdef HAVE_BCMFW_VIDEO';; esac
     awk "/^static [a-z]+ $f\\(/,/^}/" "$src"
-    [ "$f" = poster_file ] && echo '#endif'
+    case $f in *poster*) echo '#endif';; esac
     echo
 done >"$out/extracted.c"
 for f in $fns; do

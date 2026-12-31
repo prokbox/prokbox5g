@@ -6,14 +6,14 @@
 #
 # SIM_VCHECK makes the sim's model image count as one with a clock token
 # (apps/video/vplayer.c gate_now) and gives the model HP_OP_VCLK, so the
-# first play on the unit checks first: "Preparing Video..." on black while
+# first play on the unit checks first: plain black while
 # the test stream (vcheck.bin) runs at the top band, then the film. The
 # check's pictures take 20 ms each in the sim, so the shot lands inside.
 # The port's reads cost silicon's 8.9 us (vbcm_model.h VBM_RD_NS); the
 # check sums one sampled row per macroblock row, so a passing check takes
 # about 0.9 s here and on the device (the old whole-plane sum took 8 s).
 #   play 1: no token -> the check -> PASS at 150 MHz, token written
-#   play 2: the token -> no check, no "Preparing Video..."
+#   play 2: the token -> no check, no black frame first
 #   play 3: token gone, /.rockbox/.sim_vcheck_band (the top band's switch
 #           falls back) -> the check steps down: PASS at 147 MHz
 #   play 4: token gone, /.rockbox/.sim_vcheck_bad (every picture from the
@@ -40,7 +40,7 @@
 # nolog: vck stopped
 # log: video error page=check
 # logbetween: first second video preparing due=1
-# logbetween: second third no video preparing
+# logbetween: second third no video preparing due=1
 # logbetween: second third unit check: token, 150 MHz
 # logbetween: third fourth video preparing due=1
 # logbetween: fourth end video preparing due=1
@@ -64,7 +64,7 @@ wait 1200
 ab_mark first
 key SELECT          # Audio First: the unit's first play checks first
 wait 400
-shot preparing      # "Preparing Video..." while the check runs
+shot preparing      # black while the check runs
 wait 4000            # the check (~0.9 s) and a few seconds of the film
 expect_video 10 playing
 key MENU            # stops, back to the list
@@ -74,7 +74,7 @@ shot list_after_first
 ab_mark second
 key SELECT          # the token: straight to the film
 wait 400
-shot second_start   # no "Preparing Video..." (the list until the picture)
+shot second_start   # the list until the picture
 wait 2500
 expect_video 10 playing
 key MENU

@@ -160,9 +160,12 @@ void vplayer_vclk_totals(uint64_t *mhz_ms, uint64_t *lvl10_ms,
 #define VPLAYER_VCHECK_STREAM   ROCKBOX_DIR "/vcheck.bin"
 /* The next vplayer_start() runs the check (the image's clock token opens
    the fast clock, this unit has no token for the image, and the test
-   stream is there): the shell shows "Preparing video..." first.  Reads
+   stream is there): the shell clears to black first.  Reads
    the small token file; no write. */
 bool vplayer_check_due(void);
+/* The next vplayer_start() builds this file's index first (a long film:
+   10 to 20 s): the shell shows "Preparing Video..." */
+bool vplayer_index_due(const char *path);
 /* A bench or device-test play (devbench.c around each step, devbcm.c's
  * stage 6): the first-use check is skipped, logged, so the step measures
  * the player itself (sitting 4b: the check ran inside stage 6) */
@@ -214,6 +217,22 @@ bool vplayer_start(const char *path);
 
 /* The audio was seeked to ms. */
 void vplayer_seek(unsigned long ms);
+
+/* The user seeks to ms, picture first: the caller has paused the PCM
+   (audio_pre_ff_rewind()) and does not move the audio.  The picture there,
+   or at a key near it, goes up and stands; once the video behind it is
+   ready the player starts the audio at that picture (audio_ff_rewind()).
+   false: no player to do it, the caller moves the audio itself. */
+bool vplayer_seek_hold(unsigned long ms);
+/* Such a seek is under way: where to (the audio's elapsed is still the old
+   place) */
+bool vplayer_seek_pending(unsigned long *ms);
+/* Before vplayer_start(): that play resumes at ms, so its first picture is
+   the one there, not the file's first. */
+void vplayer_start_at(unsigned long ms);
+/* After it: where the play starts and the audio must too: ms, or the key
+   before it when the way from it takes long. */
+unsigned long vplayer_started_at(void);
 
 /* Ends the video, gives the BCM back (the normal screen repaints) and
    frees everything. */

@@ -33,6 +33,7 @@
 #include "file.h"
 #include "dir.h"
 #include "vix_file.h"
+#include "vplay.h"
 
 struct fdio
 {
@@ -82,6 +83,36 @@ int vix_path(const char *dir, const char *video, uint64_t size,
     vix_name(video, size, mtime, name);
     return snprintf(out, cap, "%s/%s.vix", dir, name) < (int)cap
            ? 0 : MP4_E_SPACE;
+}
+
+int vix_add_keys(const char *vix, uint32_t count, const struct vp_key *keys,
+                 uint32_t nkeys)
+{
+    uint8_t buf[64 * VIX_KEY_SIZE];
+    size_t n = VIX_KEYS_HEADER;
+    off_t at = VIX_HEADER_SIZE + (off_t)count * VIX_RECORD_SIZE;
+    int fd = open(vix, O_WRONLY), rc = 0;
+    uint32_t i;
+
+    if (fd < 0)
+        return MP4_E_IO;
+    if (lseek(fd, at, SEEK_SET) != at)
+        rc = MP4_E_IO;
+    vix_keys_header(buf, nkeys);
+    for (i = 0; i < nkeys && !rc; i++)
+    {
+        vix_put_key(buf + n, keys[i].index, keys[i].pts_us);
+        n += VIX_KEY_SIZE;
+        if (n == sizeof(buf))
+        {
+            rc = fd_write(&fd, buf, n);
+            n = 0;
+        }
+    }
+    if (!rc && n)
+        rc = fd_write(&fd, buf, n);
+    close(fd);
+    return rc;
 }
 
 long vix_build_file(const char *video, const char *dir, uint64_t size,

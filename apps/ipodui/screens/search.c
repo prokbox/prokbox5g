@@ -220,12 +220,7 @@ static enum srch_kind result_kind(const struct search *r, int i, int *id)
 static const char *pl_name(const struct search *r, int k, char *buf,
                            size_t len)
 {
-    char *dot;
-
-    strlcpy(buf, r->plnames + r->ploff[r->plm[k]], len);
-    dot = strrchr(buf, '.');
-    if (dot)
-        *dot = '\0';
+    ui_pl_label(r->plnames + r->ploff[r->plm[k]], buf, len);
     return buf;
 }
 

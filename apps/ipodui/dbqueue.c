@@ -586,6 +586,23 @@ static int resolve(int mode, uint32_t v, const struct dbq_stamp *st,
     }
 }
 
+int dbq_master(uint32_t k)
+{
+    struct dbq_live *l = live();
+    struct dbq_stamp act;
+    struct tagcache_context *ctx;
+    int idx = -1;
+
+    if (!l || k >= l->count || l->q[k] == DBQ_LOST)
+        return -1;
+    ctx = tagcache_context_active();    /* no yield below */
+    if (ctx && stamp_of(ctx, &act)
+        && dbq_res_mode(dbq_slot_mode(l->mode, l->split, k), l->q[k],
+                        &l->st, &act, false) == DBQ_RES_LIVE)
+        idx = (int)l->q[k];
+    return idx;
+}
+
 int dbq_filename(uint32_t k, char *buf, size_t len, char *scratch)
 {
     struct dbq_stamp st = { 0, 0, { 0 } };

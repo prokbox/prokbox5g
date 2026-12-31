@@ -39,6 +39,8 @@ void vp_open(struct vp *p, const struct vp_ops *ops, uint32_t nsamples,
     p->nkeys = nkeys;
     p->nsamples = nsamples;
     p->lead_us = lead_us;
+    p->drop_late_us = VP_DROP_LATE_US;
+    p->max_in_flight = VP_MAX_IN_FLIGHT;
     p->speed = 100;
     p->params = true;
     p->catchup_until_us = INT64_MIN;
@@ -93,6 +95,7 @@ uint32_t vp_seek(struct vp *p, int64_t target_us)
     p->pushed = p->posted = k;
     p->params = true;
     p->dropping = false;
+    p->key_only = false;
     p->synced = false;
     p->drop_pts_us = INT64_MIN;
     p->catchup_until_us = target_us;
@@ -101,13 +104,27 @@ uint32_t vp_seek(struct vp *p, int64_t target_us)
     return k;
 }
 
+uint32_t vp_seek_key(struct vp *p, int64_t target_us)
+{
+    uint32_t k = vp_seek(p, target_us);
+
+    p->key_only = true;
+    return k;
+}
+
 void vp_catch_up(struct vp *p, int64_t target_us)
 {
+    p->key_only = false;
     p->dropping = false;
     p->synced = false;
     p->drop_pts_us = INT64_MIN;
     p->catchup_until_us = target_us;
     p->next_sync_us = RESYNC;
+}
+
+void vp_nudge(struct vp *p)
+{
+    p->refresh = true;
 }
 
 void vp_pause(struct vp *p, bool paused)
@@ -125,6 +142,13 @@ void vp_set_speed(struct vp *p, int percent)
     p->speed = percent;
 }
 
+static void skip(struct vp *p)
+{
+    p->ops->skip(p->ops->ctx, p->posted);
+    p->stats.skipped++;
+    p->posted++;
+}
+
 /* Data into the FIFO, up to VP_AHEAD_US past the audio clock. */
 static bool fill(struct vp *p, int64_t audio_us)
 {
@@ -138,6 +162,14 @@ static bool fill(struct vp *p, int64_t audio_us)
             return false;
         if (s.pts_us > audio_us + VP_AHEAD_US && p->pushed > p->posted)
             break;
+        /* a dropped GOP's tail is not even pushed: up to 8 s of it (x264's
+           longest) overfilled the FIFO, and its next key never got in */
+        if (p->dropping && p->posted == p->pushed && !s.key)
+        {
+            skip(p);
+            p->pushed++;
+            continue;
+        }
         rc = o->push(o->ctx, p->pushed, p->params);
         if (rc == VP_AGAIN)
         {
@@ -224,13 +256,6 @@ static void sync(struct vp *p, int64_t audio_us, const struct vp_status *st)
     p->stats.lead_changes++;
 }
 
-static void skip(struct vp *p)
-{
-    p->ops->skip(p->ops->ctx, p->posted);
-    p->stats.skipped++;
-    p->posted++;
-}
-
 bool vp_tick(struct vp *p, int64_t audio_us, const struct vp_status *st)
 {
     const struct vp_ops *o = p->ops;
@@ -253,7 +278,7 @@ bool vp_tick(struct vp *p, int64_t audio_us, const struct vp_status *st)
     if (st->shown_valid && !p->dropping &&
         st->shown_pts_us >= p->catchup_until_us &&
         st->shown_pts_us > p->drop_pts_us &&
-        st->shown_at_us - st->shown_pts_us > VP_DROP_LATE_US)
+        st->shown_at_us - st->shown_pts_us > p->drop_late_us)
     {
         p->dropping = true;
         p->stats.dropped_gops++;
@@ -263,7 +288,7 @@ bool vp_tick(struct vp *p, int64_t audio_us, const struct vp_status *st)
         sync(p, audio_us, st);
 
     while (p->posted < p->pushed &&
-           st->in_flight + sent < VP_MAX_IN_FLIGHT)
+           st->in_flight + sent < p->max_in_flight)
     {
         struct vp_sample s;
         if (o->sample(o->ctx, p->posted, &s) < 0)
@@ -283,6 +308,24 @@ bool vp_tick(struct vp *p, int64_t audio_us, const struct vp_status *st)
         if (p->speed > 200 && !s.key)
         {
             skip(p);
+            continue;
+        }
+        /* a seek a slow stream can't catch up from: the key's picture at
+           once, then nothing until the next key's time */
+        if (p->key_only)
+        {
+            p->key_only = false;
+            p->refresh = false;
+            p->last_posted_pts_us = s.pts_us;
+            p->drop_pts_us = s.pts_us;
+            p->catchup_until_us = s.pts_us;
+            o->post(o->ctx, p->posted++, s.pts_us, true);
+            p->stats.posted++;
+            p->stats.shown_posts++;
+            p->dropping = true;
+            if (p->paused)
+                break;
+            sent++;
             continue;
         }
         /* after a seek: decode up to the target without showing */
@@ -313,6 +356,18 @@ bool vp_tick(struct vp *p, int64_t audio_us, const struct vp_status *st)
             p->stats.late_posts++;
 
         p->last_posted_pts_us = s.pts_us;
+        /* the chip is behind: every other picture for the ones after it */
+        if (p->hide_late_us && !p->hid && !s.key &&
+            audio_us > s.pts_us - p->lead_us + p->hide_late_us)
+        {
+            p->hid = true;
+            o->post(o->ctx, p->posted++, s.pts_us, false);
+            p->stats.posted++;
+            p->stats.hidden_late++;
+            sent++;
+            continue;
+        }
+        p->hid = false;
         remember(p, s.pts_us, audio_us - (s.pts_us - p->lead_us));
         o->post(o->ctx, p->posted++, s.pts_us, true);
         p->stats.posted++;

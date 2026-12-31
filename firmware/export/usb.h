@@ -125,6 +125,9 @@ enum
     USB_REQUEST_REBOOT,      /* Event */
 #endif
     USB_QUIT,                /* Event */
+#ifdef HAVE_USB_IDENT
+    USB_ASKED,               /* Event - ProkBox: usb_ask_answer() */
+#endif
 #if defined(IAP_LAZY_THREAD) && !defined(BOOTLOADER)
     USB_IAP_BRINGUP,         /* Event - ProkBox: iap_bringup() (iap.h) */
 #endif
@@ -215,6 +218,16 @@ bool usb_inserted(void);
 /* ProkBox: a host (not a charger) has addressed the device and storage
  * may be handed to it; usb_inserted() is also true on VBUS alone */
 bool usb_storage_host_present(void);
+#endif
+#ifdef HAVE_USB_IDENT
+/* ProkBox: with a computer at the other end, first only charge and ask the
+ * user (SYS_USB_ASK), then connect anew the way they chose. A charger is
+ * not asked about. No answer in USB_ASK_TICKS: sync (usb_ident.h). */
+#define USB_ASK_TICKS   (10 * HZ)
+void usb_ask_enable(bool on);
+/* ticks left to answer, 0: none left, -1: nothing is asked */
+long usb_ask_left(void);
+void usb_ask_answer(bool sync);
 #endif
 #ifdef HAVE_USB_CHARGER_PARK
 /* ProkBox AW-2 (usbpark_core.h): a parked controller (a charger with no

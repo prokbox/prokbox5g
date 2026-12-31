@@ -97,14 +97,15 @@
 #if defined(HAVE_IPOD_UI) && !defined(BOOTLOADER)
 #include "font_shell_map.h"
 #include "font_sparse.h"
-/* The shell fonts (apps/ipodui/fonts) cover U+0020..U+024F, plus the
+/* The shell fonts (apps/ipodui/fonts) cover U+0020..U+024F and the
+ * Cyrillic of U+0401..U+0491, plus the
  * characters of font_shell_slot[] (quotes, dashes, music notes, euro, ...)
  * drawn in the C1 control slots U+0080..U+009F; see font_shell_map.h.
  * Map a code point onto the slot or alias that draws it. Text below
  * U+0080 and the Latin range pass with two compares. A code point no
  * table knows is returned as is and drawn as the default character.
  * Only a font that holds the slots and ends by FONT_SHELL_LAST is
- * remapped (Heros' last glyph is U+0237, so the shell fonts end there);
+ * remapped (the shell fonts end at U+0491, the letters one at U+0237);
  * a font that reaches further has its own glyphs and is left alone. */
 static ucschar_t font_remap(const struct font *pf, ucschar_t c)
 {
@@ -119,8 +120,9 @@ static ucschar_t font_remap(const struct font *pf, ucschar_t c)
         if (!c)
             return 0xFFFF;      /* out of range: the default character */
     }
-    if (c <= FONT_SHELL_LAST)
-        return c;
+    if (c <= FONT_SHELL_LATIN_LAST
+        || (c >= FONT_SHELL_CYR_FIRST && c <= FONT_SHELL_LAST))
+        return c;               /* between them: aliases and slots, below */
     lo = 0;
     hi = (int)(sizeof(font_shell_alias) / sizeof(font_shell_alias[0])) - 1;
     while (lo <= hi) {

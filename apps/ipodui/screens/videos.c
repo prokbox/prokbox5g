@@ -23,11 +23,12 @@
  *
  ****************************************************************************/
 
-/* The Videos split screen (docs/phase14a-brief.md 3.6, 4.5): Movies, TV
- * Shows, Settings, built like the Music menu (a data-only ui_menu run by
+/* The Videos split screen (docs/phase14a-brief.md 3.6, 4.5): Movies,
+ * Music Videos, TV Shows, Settings, built like the Music menu (a data-only ui_menu run by
  * menu.c, as screens/datetime.c does). Movies and TV Shows push the
- * generic browse screen over LIB_MOVIES / LIB_TVSHOWS; Settings pushes
- * V6's Videos settings. The 7G's other rows (Music Videos, Rentals,
+ * generic browse screen over LIB_MOVIES / LIB_TVSHOWS, Music Videos its
+ * artists with "All" first (as the stock menus); Settings pushes
+ * V6's Videos settings. The 7G's other rows (Rentals,
  * Video Podcasts, Video Playlists) stay hidden (owner D1/D2). All labels
  * are language-system strings, filled in on enter. */
 #include "config.h"
@@ -44,12 +45,16 @@
 
 static struct ui_browse_arg movies_arg = {
     NULL, LIB_MOVIES, ANY, UI_ALL_NONE, false };
+static struct ui_browse_arg mvideos_arg = {
+    NULL, LIB_MVARTISTS, ANY, UI_ALL_VIDEOS, false };
 static struct ui_browse_arg tvshows_arg = {
     NULL, LIB_TVSHOWS, ANY, UI_ALL_NONE, false };
 
 /* The panel drifts over the posters, as on the main menu's Videos row */
 static struct ui_menu_item videos_items[] = {
     { NULL, &ui_browse_screen, &movies_arg, NULL, NULL,
+      &ui_preview_videos, NULL },
+    { NULL, &ui_browse_screen, &mvideos_arg, NULL, NULL,
       &ui_preview_videos, NULL },
     { NULL, &ui_browse_screen, &tvshows_arg, NULL, NULL,
       &ui_preview_videos, NULL },
@@ -66,8 +71,11 @@ static int videos_enter(struct ui_screen *s, const void *arg)
 {
     (void)arg;
     movies_arg.title = videos_items[0].label = str(LANG_IPODUI_MOVIES);
-    tvshows_arg.title = videos_items[1].label = str(LANG_IPODUI_TV_SHOWS);
-    videos_items[2].label = str(LANG_SETTINGS);
+    /* no language string: the .lng files stay the official release's */
+    mvideos_arg.title = videos_items[1].label =
+        str(LANG_IPODUI_MUSIC_VIDEOS);
+    tvshows_arg.title = videos_items[2].label = str(LANG_IPODUI_TV_SHOWS);
+    videos_items[3].label = str(LANG_SETTINGS);
     videos_menu.title = str(LANG_IPODUI_VIDEOS);
     return ui_menu_screen.enter(s, &videos_menu);
 }

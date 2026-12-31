@@ -1,0 +1,30 @@
+# The synced covers' map is built while music plays: after a sync the
+# first thing a user does is play. The map is spoilt under a playing song;
+# the next pass makes it again (in the decode block, nothing allocated),
+# so the covers of the new songs do not wait for a stop.
+#   IPODCTL_SCRIPT=ipodctl-map-playing.script \
+#       tests/perf/ipodctl_sim.sh 300 --front
+# logbetween: playing end art syncdb n=25/32
+# nolog: art syncdb wait
+# nolog: art syncdb map rc=
+# nolog: bad command
+# golden: skip
+# timeout: 600
+wait 4000
+wait_db 3000000
+art_wait 3000000
+battery 100
+charger on
+repeat one
+play_files /iPod_Control/Music/F14/GECH.mp3
+wait 1000
+expect_playing 300
+copy ../ui/fixtures/refresh.mp3 /.rockbox/artcache/syncart.map
+ab_mark playing
+backlight_expire
+wait 40000          # the pass that is owed once the user is idle
+expect_playing 300
+ab_mark end
+key MENU            # the screen on again
+wait 1000
+quit

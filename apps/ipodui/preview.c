@@ -55,6 +55,7 @@
 #include "lcd.h"
 #include "audio.h"
 #include "storage.h"
+#include "ata.h"                    /* ata_disk_isssd() */
 #include "backlight.h"
 #include "core_alloc.h"
 #include "logf.h"
@@ -73,6 +74,7 @@
 #include "ipodui/uilog.h"
 #include "ipodui/material.h"
 #include "ipodui/np_playback.h"
+#include "ipodui/np_draw.h"             /* the composed card's slant */
 #include "ipodui/drift_jobs.h"
 #include "ipodui/art_bcm.h"
 #include "ipodui/litmiss.h"
@@ -207,6 +209,9 @@ static struct {
     bool np_user;                   /* the row was just highlighted: one
                                        wake read allowed (8b-4a M1) */
     bool np_deferred;               /* drawn plain: storage was asleep */
+    const void *row;                /* the main menu's row (ui_panel_row()) */
+    bool fresh;                     /* its slideshow owes another cover */
+    bool fresh_read;                /* ... and drift_tick() may read it */
     bool np_sharp_wait;             /* np-sharp: the stand-in is up, its
                                        panel queued (artcache_npcover_queue()) */
     int np_sharp_seq;               /* artcache_npcover_seq() then */
@@ -284,6 +289,14 @@ static bool disk_awake(void)
 static bool storage_ok(void)
 {
     return !audio_status() || disk_awake();
+}
+
+/* The Now Playing row's rule: solid storage has no platters to spare, so
+ * the lit row reads the new song's cover at once (one read a song); a hard
+ * drive waits for its next wake */
+static bool np_storage_ok(void)
+{
+    return storage_ok() || (ata_disk_isssd() && is_backlight_on(false));
 }
 
 static void push_panel(const char *kind)
@@ -1299,6 +1312,35 @@ static void framing(const struct nav_drift_pos *pos, int *x, int *y)
     framing_at(pos, pos->pan, x, y);
 }
 
+/* A main menu row was just highlighted: another cover of its slideshow
+ * than the one it showed last, for the arrival about to be drawn (a row
+ * of the slideshow on screen already: ui_panel_tick()'s fade). From the
+ * bank, else read: a hard drive asleep keeps the old cover. True if the
+ * slot has the new one. A slot of another set needs nothing here:
+ * load_first() starts that set on a random cover */
+static bool fresh_draw(int set)
+{
+    uint64_t keys[LIBFILE_PANELS_MAX];
+    int nxt;
+
+    pv.fresh = false;
+    if (pv.slot <= 0 || !slot_for_set(set))
+        return false;
+    if (!bank_rotate(set))
+    {
+        if (!np_storage_ok())
+            return false;
+        ui_anim_idle();             /* never boosted across I/O */
+        nxt = drift_pick_next(keys, set_keys(set, keys), pv.cover,
+                              pv.cover_key);
+        if (nxt < 0 || !slot_read(set, nxt))
+            return false;           /* (torn: load_first() goes on) */
+    }
+    cover_shown("row");
+    hold_begin_first(set, false);
+    return true;
+}
+
 /* draw(): the set's current cover at the phase's framing (no fade). A
  * cover of the other set is never shown: plain until this set's can be
  * read (storage asleep during playback: the drift tick retries). */
@@ -1308,6 +1350,8 @@ static int drift_draw_set(const struct ui_panel *p, long phase, int set)
     int x, y;
 
     lcd_set_viewport(p->vp);
+    if (pv.fresh && fresh_draw(set))
+        phase = pv.phase.ticks;
 #ifdef HAVE_BCMFW_VIDEO
     /* the last video removed: the slot's poster is gone from the set
      * (artcache_panel_count() reads the 1 KB header only when the builder
@@ -1399,16 +1443,18 @@ const struct ui_preview_ops ui_preview_videos = {
  *     panelpool.pak): the same picture, its window read straight into
  *     the offscreen panel (np-art-quality);
  *  3. else (an album played since the last precompute is in no panel
- *     set) its 55 px list thumbnail scaled up, bilinear -- soft: the
- *     only flat image the art cache keeps for every album;
- *  4. else the plain panel (never empty, never another album's cover).
+ *     set) Now Playing's own card, its slant taken out again: 142 px of
+ *     cover on the panel's 240, and mostly in RAM already;
+ *  4. else its 55 px list thumbnail scaled up, bilinear -- soft;
+ *  5. else the plain panel (never empty, never another album's cover).
  * Storage (8b-4a M1): read when it may be (stopped, or awake). Asleep,
  * only a row the user just highlighted wakes it, once per cover; a
  * track change in the background draws plain (or keeps the right cover)
- * and reads at the next natural wake (ui_panel_tick()). */
+ * and reads at the next natural wake (ui_panel_tick()); on solid storage
+ * at once (np_storage_ok()). */
 static bool np_may_read(uint64_t key, bool user)
 {
-    if (storage_ok())
+    if (np_storage_ok())
         return true;
     if (!user || pv.np_woke == key)
     {
@@ -1440,15 +1486,20 @@ static void np_io(uint64_t key)
  * bank, the set read), so a panel built outside it shows; "pool"
  * (ipodui-np-artq-pool), the shown set misses here and the default set
  * in artcache_panel_window(), so only the pool can answer; "built"
- * (ipodui-np-sharp-*), only npcover.pak can */
+ * (ipodui-np-sharp-*), only npcover.pak can; "all", only panelall.pak
+ * (every album's) can; "card", no panel at all, but
+ * Now Playing's card (the other values never draw it: their stand-in is
+ * the thumbnail) */
 static int np_knob(void)
 {
     const char *v = getenv("IPODUI_NP_NO_PANEL");
 
     if (!v)
         return 0;
+    if (!strcmp(v, "card"))
+        return 3;
     return strcmp(v, "shown") && strcmp(v, "pool") && strcmp(v, "built")
-           ? 1 : 2;
+           && strcmp(v, "all") ? 1 : 2;
 }
 #define NP_KNOB()   np_knob()
 #else
@@ -1502,7 +1553,7 @@ static bool np_panel_draw(const struct ui_panel *p, uint64_t key)
         pv.np_deferred = true;
         return false;
     }
-    if (NP_KNOB() == 1)
+    if (NP_KNOB() & 1)
         return false;
     dst = p->vp->buffer->fb_ptr;
     np_io(key);
@@ -1522,9 +1573,88 @@ static bool np_panel_draw(const struct ui_panel *p, uint64_t key)
     return r == ARTCACHE_OK;
 }
 
-/* 3: the album's flat cover from the art cache's only other per-album
- * flat image, its 55 x 55 list thumbnail (Now Playing's own art is the
- * composed card), scaled up to fill the panel the way a cover fills it
+/* 3: the cover as Now Playing's composed card has it (137 columns, 119 to
+ * 135 px high), back on a flat 240 x 240, the centre 160 columns, bilinear
+ * along and between the card's columns. From the covers in RAM, or, 'io',
+ * its file. Behind the offscreen panel, as 4 below. */
+static bool np_card_draw(const struct ui_panel *p, uint64_t key, bool io)
+{
+    struct bitmap bm;
+    fb_data *dst, *buf;
+    const fb_data *img;
+    int r, x, y, c = 0;
+
+    if (!p->offscreen)
+    {
+        pv.np_deferred = true;
+        return false;
+    }
+    if (NP_KNOB() && NP_KNOB() != 3)
+        return false;               /* the tests' thumbnail scenes */
+    dst = p->vp->buffer->fb_ptr;
+    buf = dst + UI_PANEL_W * UI_PANEL_H;
+    r = artcache_np_take(key, &bm, buf, UI_STRIP_SIZE - PANEL_SIZE);
+    if (r == ARTCACHE_NP_NOTYET && io)
+    {
+        np_io(key);
+        r = artcache_get(key, ARTCACHE_NOWPLAYING, &bm, buf,
+                         UI_STRIP_SIZE - PANEL_SIZE);
+        lcd_set_viewport(p->vp);    /* the read may have run other code */
+    }
+    if (r != ARTCACHE_OK || bm.width != NP_COMPOSED_W
+        || bm.height != NP_COMPOSED_H)
+        return false;
+    img = (const fb_data *)bm.data;
+    for (x = 0; x < UI_PANEL_W; x++)
+    {
+        /* the box column of this panel column, 1/256 px, and the card's
+         * columns either side of it */
+        int u = (2 * (x + (UI_PANEL_H - UI_PANEL_W) / 2) + 1)
+                * NP_SLANT_BOX * 128 / UI_PANEL_H - 128;
+        int k, u0, u1, wx;
+        long v[2], dv[2], lo[2], hi[2];
+
+        while (c < NP_SLANT_W - 2 && np_slant_u256(c + 1) <= u)
+            c++;
+        u0 = np_slant_u256(c);
+        u1 = np_slant_u256(c + 1);
+        wx = u <= u0 || u1 <= u0 ? 0 : MIN((u - u0) * 32 / (u1 - u0), 32);
+        for (k = 0; k < 2; k++)
+        {
+            long top = np_slant_top256(c + k) - NP_COMPOSED_Y * 256;
+            long h = np_slant_h256(c + k);
+
+            /* 16.16 rows of the card; inside its antialiased edges */
+            dv[k] = (h << 8) / UI_PANEL_H;
+            v[k] = (top << 8) + dv[k] / 2 - 32768;
+            lo[k] = ((top + 255) >> 8) << 16;
+            hi[k] = (((top + h) >> 8) - 1) << 16;
+        }
+        for (y = 0; y < UI_PANEL_H; y++)
+        {
+            uint32_t s[2], t;
+
+            for (k = 0; k < 2; k++)
+            {
+                long at = MIN(MAX(v[k], lo[k]), hi[k]);
+                int wy = (at >> 11) & 31;
+                const fb_data *q = img + (at >> 16) * NP_COMPOSED_W + c + k;
+                uint32_t a = q[0], b = wy ? q[NP_COMPOSED_W] : q[0];
+
+                a = (a | a << 16) & 0x07e0f81f;
+                b = (b | b << 16) & 0x07e0f81f;
+                s[k] = ((a * (32 - wy) + b * wy) >> 5) & 0x07e0f81f;
+                v[k] += dv[k];
+            }
+            t = ((s[0] * (32 - wx) + s[1] * wx) >> 5) & 0x07e0f81f;
+            dst[y * UI_PANEL_W + x] = t | t >> 16;
+        }
+    }
+    return true;
+}
+
+/* 4: the album's flat cover from the art cache's only other per-album
+ * flat image, its 55 x 55 list thumbnail, scaled up to fill the panel the way a cover fills it
  * (240 x 240, the centre 160 columns), bilinear. Read into the strip
  * behind the offscreen panel (a highlight's arrival holds the strip)
  * and drawn once per arrival, never per frame: 38,400 px of RGB565
@@ -1653,6 +1783,10 @@ static int np_cover_draw(const struct ui_panel *p, const void *arg,
     }
     else if (may && np_panel_draw(p, key))
         UPDATE_TRACE("panel nowplaying window key=%08lx%08lx",
+                     (unsigned long)(key >> 32),
+                     (unsigned long)(key & 0xffffffffu));
+    else if (key && np_card_draw(p, key, may))
+        UPDATE_TRACE("panel nowplaying card key=%08lx%08lx",
                      (unsigned long)(key >> 32),
                      (unsigned long)(key & 0xffffffffu));
     else if (may && np_art_draw(p, key))
@@ -2105,7 +2239,8 @@ static int drift_tick(long phase, long now)
     in.shown_pan = pv.shown_pan;
     in.t = pos.t;
     in.at_rest = true;              /* called only at rest (ui_main.c) */
-    in.storage_ok = storage_ok();
+    in.storage_ok = storage_ok() || (pv.fresh_read && np_storage_ok());
+    pv.fresh_read = false;
     in.playing = audio_status() != 0;
     in.next_kept = pv.next >= 0 && pv.next_set == set
                    && pv.next_key != pv.cover_key
@@ -2704,6 +2839,14 @@ void ui_panel_select(const struct ui_preview_ops *ops, const void *item_arg)
     pv.visible = true;
 }
 
+void ui_panel_row(const void *row)
+{
+    /* scripted shots (a frozen phase) keep the cover they are at */
+    if (row != pv.row)
+        pv.fresh = row && !phase_frozen();
+    pv.row = row;
+}
+
 void ui_panel_select_screen(struct ui_screen *s)
 {
     UPDATE_TRACE("panel want key=%s arg=%p", key_name(s->ops), (void *)s);
@@ -2737,6 +2880,10 @@ void ui_panel_hide(void)
 
 void ui_panel_draw_now(void)
 {
+    uint64_t key = pv.cover_key;
+    int fx = pv.fx, fy = pv.fy;
+    bool half = pv.shown_pan & 1;
+
     drift_settle();
     /* what the LCD shows is not what is drawn next: ui_panel_sync() */
     if (!pv.fb_valid || pv.sched.pending || pv.hl_k)
@@ -2754,6 +2901,11 @@ void ui_panel_draw_now(void)
     }
     trace_show("now");
     set_anim(ui_panel_compose(&pv.sched.shown, pv.shown_leaf, NULL));
+    /* the same slideshow, but another cover (a row owed one, fresh_draw())
+     * or framing: the LCD has the old one below the header's band */
+    if (drift_shown() && (pv.cover_key != key || pv.fx != fx || pv.fy != fy
+                          || half))
+        pv.lcd_stale = true;
     pv.fb_valid = true;
 }
 
@@ -2796,8 +2948,8 @@ int ui_panel_tick(void)
      * cross-fade) -- one volatile read a pass */
     if (pv.sched.want.ops == &ui_preview_nowplaying && !pv.sched.pending
         && (np_pb_track() != pv.np_track
-            || (pv.np_deferred && (storage_ok() || pv.np_user))
-            || (pv.np_sharp_wait && storage_ok()
+            || (pv.np_deferred && (np_storage_ok() || pv.np_user))
+            || (pv.np_sharp_wait && np_storage_ok()
                 && artcache_npcover_seq() != pv.np_sharp_seq)))
     {
         /* a track change, or a deferred read once the disk woke on its
@@ -2837,6 +2989,18 @@ int ui_panel_tick(void)
     {
         int dw;
         ui_anim_idle();             /* the drift never runs boosted */
+        if (pv.fresh && !pv.sched.pending)
+        {
+            /* from one row of this slideshow to another: its next cycle
+             * begins now, with the cross-fade every cycle has */
+            pv.fresh = false;
+            pv.fresh_read = true;
+            pv.hold_until = 0;
+            pv.hold_prep = false;
+            phase = pv.phase.ticks - pv.phase.ticks % NAV_DRIFT_CYCLE
+                    + NAV_DRIFT_CYCLE;
+            nav_phase_set(&pv.phase, phase, now);
+        }
         dw = drift_held(now) ? drift_hold_tick(now) : drift_tick(phase, now);
         if (dw != TIMEOUT_BLOCK)
             wake = wake == TIMEOUT_BLOCK ? dw : MIN(wake, dw);

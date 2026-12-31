@@ -508,6 +508,10 @@ static bool get_aa_metadata(int fd, struct mp3entry *id3)
 }
 #endif
 
+#ifdef HAVE_IPOD_UI
+bool (*metadata_lookup)(const char *path, int what, char *buf, size_t size);
+#endif
+
 /* Get metadata for track - return false if parsing showed problems with the
  * file that would prevent playback. supply a filedescriptor <0 and the file will be opened
  * and closed automatically within the get_metadata call
@@ -598,6 +602,44 @@ bool get_metadata_afmt(struct mp3entry* id3, int fd, const char* trackname, int 
          * Videos player refuses it from the record) */
         if (METADATA_UNPLAYABLE(id3) && !id3->is_video)
             id3->codectype = AFMT_UNKNOWN;
+    }
+#endif
+
+#ifdef HAVE_IPOD_UI
+    if (success && metadata_lookup && (!id3->title || !id3->title[0]))
+    {
+        /* no title in the file: a synced one has it in iTunes' song
+         * database. Kept behind the strings the parser stored (the two
+         * buffers are one, as the MP4 parser uses them) */
+        char *b = id3->id3v2buf;
+        size_t size = sizeof(id3->id3v2buf) + sizeof(id3->id3v1buf), n = size;
+
+        while (n && !b[n - 1])
+            n--;
+        n = n ? n + 1 : 0;              /* and the last one's end */
+        if (n + 64 <= size
+            && metadata_lookup(trackname, METADATA_LOOKUP_TITLE, b + n,
+                               MIN(size - n, 240)))
+        {
+            /* such a file has no artist nor album either */
+            const struct { int what; char **dest; } more[] = {
+                { METADATA_LOOKUP_ARTIST, &id3->artist },
+                { METADATA_LOOKUP_ALBUM, &id3->album },
+                { METADATA_LOOKUP_ALBUMARTIST, &id3->albumartist },
+            };
+
+            id3->title = b + n;
+            for (unsigned i = 0; i < ARRAYLEN(more); i++)
+            {
+                n += strlen(b + n) + 1;
+                if (n + 64 > size)
+                    break;
+                if ((!*more[i].dest || !**more[i].dest)
+                    && metadata_lookup(trackname, more[i].what, b + n,
+                                       MIN(size - n, 240)))
+                    *more[i].dest = b + n;
+            }
+        }
     }
 #endif
 

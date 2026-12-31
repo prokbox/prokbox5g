@@ -61,6 +61,8 @@ Showing the visualiser uses more battery than normal playing, because the screen
 
 Rate songs on Now Playing as described above. Ratings are saved on the player and show up in the song's info.
 
+Songs synced with iTunes, Finder or the Music app keep the same stars on both sides: the computer's are taken after each sync, and yours are left for the computer to read at the next one. If a song was rated on both since the last sync, the player's stars stay. The computer's stars are read while nothing is playing.
+
 ## On-The-Go playlists
 
 An On-The-Go playlist is one you build on the player itself.
@@ -70,6 +72,10 @@ An On-The-Go playlist is one you build on the player itself.
 3. Open **Music › Playlists › On-The-Go** to play or look at your list.
 
 Playlist files (.m3u or .m3u8) that you copy into a folder named **Playlists** at the top level of the player also appear in **Music › Playlists**.
+
+Playlists that iTunes, Finder or the Music app synced to the player are there too, with their songs in the same order (videos in them are left out). They are read again after each sync.
+
+Each playlist shows the cover of its first song and the number of its songs.
 
 The same hold menu also has **Browse Album** and **Browse Artist**, to jump straight to the rest of that album or artist, and **Cancel**.
 

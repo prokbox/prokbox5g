@@ -189,6 +189,12 @@ Install the `usb-batch` build with a backup, then:
 
 ## 7. Findings log (newest first)
 
+- **2026-12-31** — **The per-command cost is the controller's interrupt threshold, not L.** A 512 GB flash 5.5G with 16 KiB clusters (125 MB of FAT), batching on, native mount through a hub [measured, the Mac's own counters]:
+  - `activateVolume` fails with `ETIMEDOUT` (60) 20.000 s after it starts: the host's limit is 20 s. 97 MB had been read, 12 KiB at a time, at a steady 2.47 ms a command (4.87 MB/s), no error or retry.
+  - Raw READs of 512 B, 4, 12 and 32 KiB all take a median **2.25 ms**, 512 B served from the ring too. So neither the flash nor the bus: a fixed 18 microframes a command. 1 MB reads run at 15.5 MB/s.
+  - `USBCMD.ITC` (bits 23:16) was never written. 8 microframes, the usual reset value of these cores [inferred], delays each completion interrupt by up to 1 ms; a READ waits for two (CBW, data).
+  - `usb_drv_init()` now sets it to 0, no delay; Linux's `chipidea` driver uses 1 microframe by default. `irq cmd0=` logs what the reset left (expect `8xxxx`). **On the device: the native mount took 8.7 s** (it had failed at 20 s every time that day), 10,237 READs at a mean 0.82 ms, no error or retry; a second mount 9 s.
+  - Integrity after it: 778 MB of videos read through the mount at 20.5 MB/s, all equal to the computer's copies; a 157 MB file written at 9.4 MB/s, equal after an unmount and a mount [measured]. One iPod, one Mac, two mounts: the ten-cycle gate (§1), a hard drive and other hosts are still to do.
 - **2026-10-18** — **Independent integrity review of demand batching: no HIGH or MED findings.** Verified to hold:
   - writes, vendor commands and unknown opcodes drop the ring before any data phase;
   - the ring is re-initialised at each configuration and dropped at Bulk-Only reset;

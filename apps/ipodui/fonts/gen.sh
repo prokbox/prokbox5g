@@ -30,7 +30,7 @@
 # glyphs Heros lacks (README.md, "Glyph sources"):
 #   texgyreheros-{bold,regular}.otf  TeX Gyre Heros 2.004, GUST licence
 #     https://mirrors.ctan.org/fonts/tex-gyre.zip (tex-gyre/opentype/)
-#   DejaVuSans{-Bold,}.ttf           DejaVu Sans 2.37, Bitstream Vera
+#   DejaVuSans{,Condensed}{-Bold,}.ttf DejaVu Sans 2.37, Bitstream Vera
 #                                    licence (DejaVu changes public domain)
 #     https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip (ttf/)
 # Needs Homebrew freetype + pkg-config to build tools/convttf.c (through
@@ -66,19 +66,24 @@ cc -std=c99 -O2 -w "$ROOT/apps/ipodui/fonts/convttf-shell.c" -o "$TMP" -lm \
 # CONVTTF_LSB=clip: ink left of the pen origin is dropped rather than the
 #   glyph shifted right ("E ject" in Regular 12); the letters font has no
 #   -A (cells cropped to the ink), so it is unaffected
-C="$TMP -A -X 72 -s 32 -l 591"
+# CONVTTF_CYR: DejaVu Sans Condensed, the same weight, for the Cyrillic
+#   letters no Heros glyph can stand in for (cyr_same[] in convttf-shell.c)
+C="$TMP -A -X 72 -s 32 -l 1169"
 export CONVTTF_HDPI=73 CONVTTF_VDPI=73 CONVTTF_CP1252=1
 export CONVTTF_LSB=clip      # negative left bearings: stems stay in place
 export CONVTTF_GAP=${CONVTTF_GAP:-soft}  # variants: CONVTTF_GAP=1 (snapped), CONVTTF_HINT=...
 for f in texgyreheros-bold.otf texgyreheros-regular.otf DejaVuSans-Bold.ttf \
-         DejaVuSans.ttf; do
+         DejaVuSans.ttf DejaVuSansCondensed-Bold.ttf DejaVuSansCondensed.ttf; do
     [ -r "$SRC/$f" ] || { echo "gen.sh: missing $SRC/$f" >&2; exit 1; }
 done
+CONVTTF_CYR="$SRC/DejaVuSansCondensed-Bold.ttf" \
 CONVTTF_FB="$SRC/DejaVuSans-Bold.ttf" CONVTTF_TRACK=0.4 \
 CONVTTF_WEIGHT=${LIST_WEIGHT:-0.1} \
 $C -p 15 -o "$OUT/15-ShellSans-Bold.fnt" "$SRC/texgyreheros-bold.otf"    >/dev/null
+CONVTTF_CYR="$SRC/DejaVuSansCondensed-Bold.ttf" \
 CONVTTF_FB="$SRC/DejaVuSans-Bold.ttf" CONVTTF_TRACK=0.45 \
 $C -p 12 -o "$OUT/12-ShellSans-Bold.fnt" "$SRC/texgyreheros-bold.otf"    >/dev/null
+CONVTTF_CYR="$SRC/DejaVuSansCondensed.ttf" \
 CONVTTF_FB="$SRC/DejaVuSans.ttf" CONVTTF_TRACK=0.45 \
 $C -p 12 -o "$OUT/12-ShellSans.fnt"      "$SRC/texgyreheros-regular.otf" >/dev/null
 # Quick-scroll letter (qscroll.c): A-Z only, cap 26 px, which qscroll.c

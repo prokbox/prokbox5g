@@ -316,23 +316,32 @@ class Movie:
 #           size (bits 0-23) | flags << 24 (bit 0 key, bits 4-7 = offset
 #           bits 32-35, so files up to 64 GB),
 #           PTS in ms (a u32 in us would wrap after 71 minutes)
+#   keys:   'KEYS', n, then n of (sample number, PTS in ms); none when no
+#           sample or every sample is a key
 VIX_MAGIC = b'VIX1'
 
 
 def write_index(m, path, avcc_off):
     v = m.video
     recs = []
-    for o, s, pts, k in m.samples:
+    keys = []
+    for i, (o, s, pts, k) in enumerate(m.samples):
         if s >= 1 << 24 or o >= 1 << 36:
             raise DemuxError('sample too large for the index')
         flags = (1 if k else 0) | ((o >> 32) << 4)
         recs.append(struct.pack('<III', o & 0xffffffff, s | flags << 24, pts // 1000))
+        if k:
+            keys.append(struct.pack('<II', i, pts // 1000))
+    tail = b''
+    if keys and len(keys) < len(recs):
+        tail = struct.pack('<4sI', b'KEYS', len(keys)) + b''.join(keys)
     hdr = struct.pack('<4sIIIIIII', VIX_MAGIC, 1, len(recs), 1000,
                       v.width | v.height << 16, avcc_off, len(v.avcc), 0)
     with open(path, 'wb') as f:
         f.write(hdr)
         f.write(b''.join(recs))
-    return len(hdr) + 12 * len(recs)
+        f.write(tail)
+    return len(hdr) + 12 * len(recs) + len(tail)
 
 
 def main():

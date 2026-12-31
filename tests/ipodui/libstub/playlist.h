@@ -56,6 +56,7 @@ int  playlist_insert_context_add(struct playlist_insert_context *context,
                                  const char *filename);
 void playlist_insert_context_release(struct playlist_insert_context *c);
 int  playlist_shuffle(int random_seed, int start_index);
+void playlist_keep_ipodui(int index);
 void playlist_start(int start_index, unsigned long elapsed,
                     unsigned long offset);
 #endif

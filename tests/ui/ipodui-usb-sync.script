@@ -1,0 +1,50 @@
+# With the unit's own identity on the disk, a computer's cable asks first
+# how to connect: Sync (at the top) or Disk. Nothing is handed over before
+# the answer; with none in 10 s it is Sync, the row moved to notwithstanding;
+# with the cable out again nothing is handed over at all.
+#   SIM_BUILD=build/sim-ui scripts/shots.sh tests/ui/ipodui-usb-sync.script
+# needs: library usb-ident
+# timeout: 160
+# golden: skip
+# logbetween: u0 u1 usb ask sync=0
+# logbetween: u1 u2 usb ask sync=1
+# logbetween: u2 u3 usb ask timeout
+# logbetween: u2 u3 usb enter
+# logbetween: u3 u4 no usb enter
+
+wait 4000
+wait_db 45000
+ab_mark u0
+usb_connect
+wait 1500
+shot ask
+wheel +8 20
+wait 400
+shot disk
+key SELECT 50
+wait 1500
+shot connected
+usb_disconnect
+wait 5000
+ab_mark u1
+usb_connect
+wait 1000
+key SELECT 50
+wait 1500
+usb_disconnect
+wait 5000
+ab_mark u2
+usb_connect
+wait 1000
+wheel +8 20
+wait 11000
+shot timeout
+usb_disconnect
+wait 5000
+ab_mark u3
+usb_connect
+wait 1500
+usb_disconnect
+wait 2500
+shot after
+ab_mark u4

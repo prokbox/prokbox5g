@@ -406,9 +406,9 @@ sub buildzip {
         glob_copy("$ROOT/apps/ipodui/fonts/*.fnt", "$temp_dir/fonts/");
         copy("$ROOT/apps/ipodui/fonts/GUST-FONT-LICENSE.txt",
              "$temp_dir/fonts/GUST-FONT-LICENSE.txt");
-        # ten glyphs come from DejaVu Sans; its licence asks for the notice
-        copy("$ROOT/apps/ipodui/fonts/DEJAVU-FONT-LICENSE.txt",
-             "$temp_dir/fonts/DEJAVU-FONT-LICENSE.txt");
+        # the text fonts come from Source Sans 3 (OFL: notice with each copy)
+        copy("$ROOT/apps/ipodui/fonts/OFL-SHELLSANS.txt",
+             "$temp_dir/fonts/OFL-SHELLSANS.txt");
         # ProkBox 0.9.0 (#235, #266): the ShellCJK companions (Japanese
         # menus, CJK tags) and their OFL notice, generated (not kept in
         # git) into build/cjk-fonts by make_cjk_fonts.sh, which is keyed on
@@ -852,7 +852,7 @@ sub buildzip {
         && ($ENV{EXTRA_DEFINES} // '') !~ /-DHAVE_IPOD_UI_DEVMODE\b/) {
         rmtree("$temp_dir/rocks");
         for my $f (glob("$temp_dir/langs/*")) {
-            unlink($f) unless $f =~ m{/(english|deutsch|nederlands|japanese)\.lng$};
+            unlink($f) unless $f =~ m{/(english|deutsch|nederlands|ukrainian|japanese)\.lng$};
         }
     }
 

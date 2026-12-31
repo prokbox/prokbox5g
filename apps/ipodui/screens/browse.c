@@ -93,6 +93,7 @@
 #include "ipodui/menu.h"
 #include "ipodui/qscroll.h"
 #include "ipodui/anim.h"
+#include "ipodui/artcache.h"
 #include "ipodui/rowart.h"
 #include "ipodui/npmark.h"
 #include "ipodui/paint.h"
@@ -119,6 +120,8 @@ struct browse {
     bool vmark;                 /* Podcasts: some episode is a video */
     int  all_count;             /* "All Songs": tracks under it, -1 unknown */
     long next_art_poll;         /* tick of the next art builder check */
+    int  pf_top, pf_seq, pf_d;  /* prefetch_art(): around this top row, at
+                                 * this index commit, this many rows out */
     bool ready;                 /* lib_state() was LIB_READY at open */
     int  generation;            /* lib_generation() of the view */
     int  pin_gen;               /* #67: lib_pin_generation() at open */
@@ -133,7 +136,7 @@ struct browse {
 _Static_assert(sizeof(struct browse) <= UI_ARENA_B_BROWSE, "browse: arena bound");
 
 static const short all_lang[] = { -1, LANG_IPODUI_ALL_SONGS,
-                                   LANG_IPODUI_ALL_ALBUMS };
+                                   LANG_IPODUI_ALL_ALBUMS, LANG_ALL };
 
 /* An untagged artist / album row: the language string, not library.c's
  * sort key (library.h). A show with no name (stored empty, brief 3.2 M7)
@@ -155,7 +158,14 @@ static const char *shown_label(const char *l, bool show)
 /* -- video lists (HAVE_BCMFW_VIDEO) ---------------------------------------- */
 
 #ifdef HAVE_BCMFW_VIDEO
-static bool is_movies(const struct browse *b) { return b->cat == LIB_MOVIES; }
+static bool is_movies(const struct browse *b)
+{
+    return b->cat == LIB_MOVIES || b->cat == LIB_MUSICVIDEOS;
+}
+static bool is_mvartists(const struct browse *b)
+{
+    return b->cat == LIB_MVARTISTS;
+}
 static bool is_tvshows(const struct browse *b) { return b->cat == LIB_TVSHOWS; }
 static bool is_seasons(const struct browse *b)
 {
@@ -167,6 +177,7 @@ static bool is_vepisodes(const struct browse *b)
 }
 #else
 #define is_movies(b)    false
+#define is_mvartists(b) false
 #define is_tvshows(b)   false
 #define is_seasons(b)   false
 #define is_vepisodes(b) false
@@ -177,7 +188,8 @@ static int lib_rows(const struct browse *b);
 /* Movies / TV Shows with nothing in them: one row says so. */
 static bool empty_state(const struct browse *b)
 {
-    return (is_movies(b) || is_tvshows(b)) && lib_rows(b) == 0;
+    return (is_movies(b) || is_tvshows(b) || is_mvartists(b))
+           && lib_rows(b) == 0;
 }
 
 static struct browse *state(struct ui_screen *s)
@@ -227,6 +239,10 @@ static const char *browse_label(int row, void *data, char *buf, size_t len)
     struct browse *b = data;
     int i = lib_idx(b, row);
 
+#ifdef HAVE_BCMFW_VIDEO
+    if (empty_state(b) && (b->cat == LIB_MUSICVIDEOS || is_mvartists(b)))
+        return str(LANG_IPODUI_NO_MUSIC_VIDEOS);
+#endif
     if (empty_state(b))
         return str(is_movies(b) ? LANG_IPODUI_NO_MOVIES
                                 : LANG_IPODUI_NO_TV_SHOWS);
@@ -557,6 +573,7 @@ static int browse_enter(struct ui_screen *s, const void *arg)
     ui_list_set_count(&b->list, total_rows(b));
     count_all(b);
     b->next_art_poll = current_tick + STATE_POLL;
+    b->pf_top = -1;
     return 0;
 }
 
@@ -629,6 +646,7 @@ static void reopen(struct ui_screen *s)
     ui_list_set_count(&b->list, total_rows(b));
     count_all(b);
     ui_rowart_flush();                  /* a rebuild may change art */
+    b->pf_top = -1;
     ui_invalidate(UI_DIRTY_BODY);
     logf("ipodui: browse reopened, %d rows", lib_rows(b));
 }
@@ -678,6 +696,46 @@ static void poll_art(struct browse *b)
         ui_invalidate_band(b->list.vp.y, b->list.vp.height);
 }
 
+/* Reads the covers around the visible rows ahead, nearest first, at rest
+ * only and a tick's worth at a time, so scrolling finds them in RAM.
+ * Returns true while there is more. */
+static bool prefetch_art(struct browse *b)
+{
+    int vis, most, total = b->list.count, seq = artcache_commit_seq();
+    long t0 = current_tick;
+
+    if (!b->art || !b->ready || ui_anim_active())
+        return false;
+    if (b->pf_top != b->list.top || b->pf_seq != seq)
+    {
+        b->pf_top = b->list.top;
+        b->pf_seq = seq;
+        b->pf_d = 0;
+    }
+    vis = ui_theme->list_rows_art + 2;
+    most = (ui_rowart_capacity() - vis) / 2 - 1;
+    if (most < vis)
+        return false;                   /* the small table: as before */
+    while (b->pf_d < most)
+    {
+        int side, d = b->pf_d++;
+
+        if (b->list.top - d <= 0 && b->list.top + vis + d >= total)
+            b->pf_d = most;             /* the whole list is in */
+        for (side = 0; side < 2; side++)
+        {
+            int row = side ? b->list.top - 1 - d : b->list.top + d;
+            int i = row >= 0 && row < total ? lib_idx(b, row) : -1;
+
+            if (i >= 0 && !ui_rowart_prefetch(lib_art_key(b->view, i)))
+                b->pf_d = most;         /* not built yet: after a commit */
+        }
+        if (current_tick != t0 && b->pf_d < most)
+            return true;
+    }
+    return false;
+}
+
 static int min_wait(int a, int b)
 {
     if (a == TIMEOUT_BLOCK)
@@ -716,6 +774,9 @@ static int browse_tick(struct ui_screen *s)
      * notice a background commit */
     if (!b->ready && wait != UI_TICK_ANIM)
         wait = min_wait(wait, STATE_POLL);
+    if (wait != UI_TICK_ANIM && !ui_list_gliding(&b->list)
+        && !b->list.fill_due && prefetch_art(b))
+        wait = min_wait(wait, 1);
     lib_trace_frame();
     return wait;
 }
@@ -736,6 +797,10 @@ static bool open_child(struct ui_screen *s, struct browse *b, int row)
         /* "All Songs" / "All Albums": same filter, one level down */
         if (b->all == UI_ALL_SONGS)
             a.cat = LIB_SONGS;
+#ifdef HAVE_BCMFW_VIDEO
+        else if (b->all == UI_ALL_VIDEOS)
+            a.cat = LIB_MUSICVIDEOS;
+#endif
         else
         {
             a.cat = LIB_ALBUMS;
@@ -810,7 +875,12 @@ static bool open_child(struct ui_screen *s, struct browse *b, int row)
             snprintf(buf, sizeof(buf), str(LANG_IPODUI_SEASON_N), id);
             a.title = buf;
             break;
+        case LIB_MVARTISTS:
+            a.cat = LIB_MUSICVIDEOS;
+            a.f.artist = id;
+            break;
         case LIB_MOVIES:
+        case LIB_MUSICVIDEOS:
         case LIB_TVEPISODES:
             return false;               /* plays */
 #endif
@@ -875,7 +945,8 @@ static enum ui_result browse_input(struct ui_screen *s,
 
             if (in->long_press && !in->release)
             {
-                if (i >= 0 && b->view > 0)
+                /* an artist of music videos: nothing to queue */
+                if (i >= 0 && b->view > 0 && !is_mvartists(b))
                 {
                     ui_qscroll_reset(&b->qs);
                     open_hold(b, i);

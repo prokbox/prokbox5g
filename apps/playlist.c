@@ -76,6 +76,7 @@
 #include <ctype.h>
 #include "string-extra.h"
 #include "playlist.h"
+#include "tagcache.h"
 #include "ata_idle_notify.h"
 #include "file.h"
 #include "action.h"
@@ -597,6 +598,17 @@ static void update_playlist_filename_unlocked(struct playlist_info* playlist,
         "%s%s%s", dir, sep, file);
 }
 
+#ifdef HAVE_IPOD_UI
+/* the current queue is the one playlist_resume() read (a boot), and
+ * nothing has replaced it since */
+static volatile bool ipodui_resumed;
+
+bool playlist_resumed_ipodui(void)
+{
+    return ipodui_resumed;
+}
+#endif
+
 /*
  * remove any files and indices associated with the playlist
  */
@@ -619,6 +631,10 @@ static void empty_playlist_unlocked(struct playlist_info* playlist, bool resume)
     playlist->last_insert_pos = -1;
     playlist->created_tick = current_tick;
     playlist->started = false;
+#ifdef HAVE_IPOD_UI
+    if (playlist == &current_playlist)
+        ipodui_resumed = false;
+#endif
 
     if (!resume && playlist == &current_playlist)
     {
@@ -2445,8 +2461,14 @@ void playlist_end_video_ipodui(void)
     if (!video_session)
         return;
     if (audio_status())
+    {
+        /* the audio thread may be waiting for the disk (8 s behind a
+         * library walk on the device) */
+        tagcache_ui_give_way(true);
         audio_stop();       /* before the lock: the finish runs on the
                                audio thread, video_session still set */
+        tagcache_ui_give_way(false);
+    }
     dc_thread_stop(playlist);
     playlist_write_lock(playlist);
     video_session_drop_unlocked(playlist);
@@ -3592,6 +3614,7 @@ int playlist_resume(void)
 #endif
     empty_playlist_unlocked(playlist, true);
 #ifdef HAVE_IPOD_UI
+    ipodui_resumed = true;
     /* #109 H4: room for the persisted database slots before the replay
      * (audio is stopped at resume: any shrink takes the stopped path) */
     reserve_unlocked(playlist,
@@ -4321,6 +4344,47 @@ void playlist_sync(struct playlist_info* playlist)
 }
 
 #ifdef HAVE_IPOD_UI
+int playlist_ahead_ipodui(int steps, int32_t *slot)
+{
+    struct playlist_info* playlist = &current_playlist;
+    int index = get_next_index(playlist, steps, -1);
+    unsigned long w;
+
+    if (index < 0 || !playlist->indices)
+        return -1;
+    w = playlist->indices[index];
+    *slot = (w & PLAYLIST_INSERT_TYPE_MASK) && (w & DBQ_FLAG)
+            ? (int32_t)(w & (DBQ_FLAG - 1)) : -1;
+    return playlist->amount - 1 - rotate_index(playlist, index);
+}
+
+void playlist_keep_ipodui(int index)
+{
+    struct playlist_info* playlist = &current_playlist;
+
+    playlist_write_lock(playlist);
+    playlist->index = index;
+    playlist->started = true;
+    sync_control_unlocked(playlist);
+    playlist_write_unlock(playlist);
+    audio_flush_and_reload_tracks();
+}
+
+void playlist_again_ipodui(unsigned int seed, int first, int index)
+{
+    struct playlist_info* playlist = &current_playlist;
+
+    dc_thread_stop(playlist);
+    playlist_write_lock(playlist);
+    check_control(playlist);
+    playlist->first_index = first;
+    if (seed)
+        randomise_playlist_unlocked(playlist, seed, false, true);
+    playlist_write_unlock(playlist);
+    dc_thread_start(playlist, true);
+    playlist_keep_ipodui(index);
+}
+
 /* p090-shuffle: playlist_sync() after entries were only appended at the
  * end (a library shuffle's refill): the control file is synced the same
  * way, but the audio thread keeps the tracks it has buffered

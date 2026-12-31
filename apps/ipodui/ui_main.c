@@ -58,6 +58,7 @@
 #include "pcmbuf.h"           /* 0.8.3: the pause tick (dac_trace) */
 #include "pcm_sink.h"         /* #312: pcm_set_fault_log() */
 #endif
+#include "ipodui/usbident.h"
 #include "ipodui/dbqueue_core.h"    /* #109: dbq_resume_refused() */
 #include "ipodui/ipodui.h"
 #include "ipodui/theme.h"
@@ -1800,6 +1801,7 @@ static void shell_main(void)
     if (!alarm_ringing())
         maint_boot_window();
 #endif
+    ui_usbident_load();
     shell_started = true;
     /* the root menu keeps static state (menu.c), so this cannot fail
      * for lack of memory; the stack is empty */

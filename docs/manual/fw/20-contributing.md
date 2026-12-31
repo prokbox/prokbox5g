@@ -91,7 +91,7 @@ Record every device finding with its tag, in the manual that owns the chip, in t
 
 **Spelling.** Use UK spelling in on-screen text and in documentation: colour, licence (noun), behaviour, catalogue.
 
-**One font.** The interface uses one curated typeface everywhere, ShellSans (TeX Gyre Heros), and gives users no font choice. The only exception is subtitles: Videos › Settings offers a proportional or monospaced face and a size (`docs/design/spec/videos.md` §1 and §4.4; decided 2026-11-06). Do not add another font setting, and never add a font without its licence and an entry in `docs/legal.md`.
+**One font.** The interface uses one curated typeface everywhere, ShellSans (Source Sans 3), and gives users no font choice. The only exception is subtitles: Videos › Settings offers a proportional or monospaced face and a size (`docs/design/spec/videos.md` §1 and §4.4; decided 2026-11-06). Do not add another font setting, and never add a font without its licence and an entry in `docs/legal.md`.
 
 **Chip names.** Write them the same way every time:
 

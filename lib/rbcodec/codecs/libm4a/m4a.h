@@ -62,6 +62,30 @@ typedef struct
     uint32_t offset;
 } sample_offset_t;
 
+/* The chunk table of a long video, whose audio lies in very many small
+ * chunks between the pictures: lookup_table[] (8 bytes a chunk) doesn't fit
+ * the codec's memory then, and a thinned one plays the pictures' bytes as
+ * sound. Each chunk is (offset - the last chunk's) << 2 | samples (1-3), 7
+ * bits a byte, the lowest first, the last one with bit 7 set. The few chunks
+ * with other counts (0 there) are in big_chunks[]. A mark every
+ * M4A_MARK_CHUNKS makes a seek short. */
+#define M4A_MARK_CHUNKS 256
+#define M4A_BIG_CHUNKS  64
+
+typedef struct
+{
+    uint32_t pos;               /* the chunk's entry in packed[] */
+    uint32_t count;             /* its samples */
+} big_chunk_t;
+
+typedef struct
+{
+    uint32_t sample;            /* the chunk's first */
+    uint32_t offset;            /* its place in the file */
+    uint32_t pos;               /* in packed[]: the next chunk's entry */
+    uint32_t count;             /* samples in this chunk */
+} chunk_mark_t;
+
 typedef struct
 {
     uint16_t num_channels;
@@ -75,6 +99,14 @@ typedef struct
 
     sample_offset_t *lookup_table;
     uint32_t num_lookup_table;
+
+    uint8_t *packed;            /* instead of lookup_table, or NULL */
+    uint32_t packed_len;
+    big_chunk_t *big_chunks;    /* by pos */
+    uint32_t num_big_chunks;
+    chunk_mark_t *marks;
+    uint32_t num_marks;
+    chunk_mark_t chunk;         /* m4a_check_sample_offset()'s place */
 
     time_to_sample_t *time_to_sample;
     uint32_t num_time_to_samples;
@@ -135,6 +167,7 @@ unsigned int m4a_seek (demux_res_t* demux_res, stream_t* stream,
     uint32_t* current_sample, uint32_t* lookup_table_idx);
 unsigned int m4a_seek_raw (demux_res_t* demux_res, stream_t* stream,
     uint32_t file_loc, uint64_t* sound_samples_done, uint32_t* current_sample, uint32_t* lookup_table_idx);
+bool m4a_next_chunk(const demux_res_t *demux_res, chunk_mark_t *c);
 int m4a_check_sample_offset(demux_res_t *demux_res, uint32_t frame, uint32_t *start);
 
 #endif /* STREAM_H */

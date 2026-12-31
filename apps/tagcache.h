@@ -231,6 +231,10 @@ void tagcache_screensync_enable(bool state);
  * from any thread, on every exit path; holders nest. While held, the build
  * runs boosted (one cpu_boost per holder) and yields every 100 ms instead
  * of 40 ms. An unmatched false is logged and ignored. */
+/* Someone waits on the disk now (a video or a song starting, a list being
+ * read): the library's walk stops for it, TC_WAY_MAX at most each time.
+ * Calls pair; from any thread of the shell's core. */
+void tagcache_ui_give_way(bool on);
 void tagcache_dedicated_build(bool on);
 int tagcache_dedicated_build_depth(void);   /* holders now (tests, trace) */
 #endif

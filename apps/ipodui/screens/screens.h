@@ -34,6 +34,7 @@ enum ui_browse_all {
     UI_ALL_NONE = 0,
     UI_ALL_SONGS,               /* "All Songs": the songs of every row */
     UI_ALL_ALBUMS,              /* "All Albums": the albums of every row */
+    UI_ALL_VIDEOS,              /* "All": every artist's music videos */
 };
 
 /* What a browse screen shows. Passed to ui_push(&ui_browse_screen, arg);
@@ -121,12 +122,16 @@ void  ui_screen_free(struct ui_screen *s);
  * "More...", the On-The-Go actions): a draw_extra hook body. */
 void  ui_row_text(const char *text, int x, int h, unsigned fg);
 
-/* playlists.c: the .m3u / .m3u8 files directly under /Playlists, read
- * once (one opendir), names packed into names[] (at most 'bytes'), their
+/* playlists.c: the .m3u / .m3u8 files directly under /Playlists and the
+ * synced iTunes playlists (itdbname.h, files of ours in UI_PL_ITDIR), read
+ * once (two opendirs), names packed into names[] (at most 'bytes'), their
  * offsets in off[] (at most 'max'), sorted case-insensitively. Returns
  * the count. ui_pl_play() replaces the playlist with one of them (a name
  * from that list) and shows Now Playing; false if empty or unreadable. */
 #define UI_PL_DIR "/Playlists"
+#define UI_PL_ITDIR ROCKBOX_DIR "/itpl"
+/* the name to show for a file name of that list */
+void  ui_pl_label(const char *file, char *buf, size_t len);
 int   ui_pl_read_dir(short *off, char *names, int max, int bytes);
 bool  ui_pl_play(const char *name);
 /* /Playlists changed (On-The-Go Save): the Playlists screen re-reads it

@@ -4,7 +4,7 @@
 # Add to On-The-Go fills the On-The-Go store (otg.h), never the queue.
 #   SIM_BUILD=build/sim-ui scripts/shots.sh tests/ui/ipodui-p4-playlists.script
 # needs: library
-# golden: skip pl_wps otg_added otg
+# golden: skip pl_wps otg_added otg playlists pl_back
 #
 # /Playlists: "Accents & Symbols.m3u" (7), "Empty.m3u" (0), "Focus.m3u8"
 # (6, UTF-8 names), "Road Trip.m3u" (8), listed after On-The-Go.

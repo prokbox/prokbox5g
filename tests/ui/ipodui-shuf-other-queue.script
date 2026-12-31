@@ -1,0 +1,50 @@
+# Shuffle Songs, a restart, then a playlist: the playlist is an ordinary
+# queue from its first song ("1 of 6"), not a place in the library the
+# record of the shuffle counts ("1 of 302" until the track changed). After
+# another restart it is still that playlist, with nothing queued behind it.
+#   SIM_BUILD=build/sim-ui scripts/shots.sh \
+#       tests/ui/ipodui-shuf-other-queue.script
+# needs: library
+# trace: shuf
+# log: np count 1 of 302 q=1/4 lib=1/302
+# log: np count 1 of 6 q=1/6 lib=0/0
+# log: shuf: source over
+# log: np count 2 of 6 q=2/6 lib=0/0
+# nolog: np count 1 of 302 q=1/6
+# nolog: np count 2 of 302 q=2/6
+# nolog: bad command
+# golden: skip
+# timeout: 150
+
+wait 1000
+wait_db 30000
+art_wait 60000
+wheel +4            # "Shuffle Songs"
+wait 500
+key SELECT
+wait 2500
+key PLAY
+wait 800
+reboot
+wait 1000
+wait_db 30000
+key SELECT          # Music
+wait 800
+key SELECT          # Playlists
+wait 2500
+shot list           # covers and song counts
+wheel +3 300        # "Focus"
+wait 400
+key SELECT
+wait 700
+key PLAY            # paused on its first song
+wait 800
+shot first
+key NEXT
+wait 800
+reboot
+wait 1000
+wait_db 30000
+key PLAY            # resumes the playlist
+wait 1500
+quit

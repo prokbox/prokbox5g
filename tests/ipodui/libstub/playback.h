@@ -25,4 +25,5 @@
 #ifndef STUB_PLAYBACK_H
 #define STUB_PLAYBACK_H
 void audio_buffer_regrow(void);     /* fake_tagcache.c counts them */
+size_t audio_shell_reserve(void);
 #endif

@@ -1,0 +1,55 @@
+# Ratings go both ways between the player and iTunes (itdbname.h; the
+# merge's own test is tests/itdbpl): the second song has 4 stars there, the
+# first gets 3 here, which the Play Counts file has at once.
+#   SIM_BUILD=build/sim-ui scripts/shots.sh tests/ui/ipodui-itunes-ratings.script
+# needs: library
+# needs: itunes-ratings
+# golden: skip
+# timeout: 150
+# log: ratings rc=0 in=0 out=0 n=1
+# The library's first build (its own run) takes the 4 stars: n=1 here.
+
+wait 1000
+bcm_drift off
+wait_db 30000
+sim_clock 15:04
+clock_format 24
+battery 100
+wait 6000           # the check, then the ratings
+key SELECT          # Music
+wait 800
+key SELECT          # Playlists
+wait 800
+wheel +1 300
+wait 400
+shot list           # On-The-Go, !Rated, ...
+key SELECT          # its first song: 2 s long, so paused
+wait 600
+key PLAY
+wait 1200
+key SELECT          # Scrubber
+wait 300
+key SELECT          # Rating
+wait 300
+wheel -6 100
+wheel +3 300        # 3 stars
+wait 300
+shot three
+key SELECT
+wait 3000
+key NEXT            # the second: iTunes' 4 stars
+wait 2500
+key SELECT
+wait 300
+key SELECT
+wait 600
+shot four
+key MENU
+wait 500
+audio_stop
+wait 4000
+usb_connect
+wait 1500
+usb_disconnect
+wait 6000
+quit

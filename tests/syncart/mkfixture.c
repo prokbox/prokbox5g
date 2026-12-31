@@ -181,8 +181,10 @@ int main(int argc, char **argv)
             continue;
         off[0] = (uint32_t)tr[i].group * 20000;
         off[1] = (uint32_t)tr[i].group * 80000;
-        ids[i] = fx_art_add(&aw, 0x1000000000000000ull + i, 30000 + i, off,
-                            NULL);
+        /* one picture, one size: a slot's entries with other sizes are
+         * older pictures' (syncart.c owner_cb()) */
+        ids[i] = fx_art_add(&aw, 0x1000000000000000ull + i,
+                            30000 + tr[i].group, off, NULL);
     }
     fx_art_end(&aw);
     if (fclose(f))

@@ -65,8 +65,8 @@ static void put_num(char *buf, size_t len, size_t *o, int v, int width)
     put(buf, len, o, t, (size_t)n);
 }
 
-/* a name, its first letter lower-cased if 'lower' (ASCII and Latin-1
- * capitals: the shell's Latin languages) */
+/* a name, its first letter lower-cased if 'lower' (ASCII, Latin-1
+ * and Cyrillic capitals: the shell's languages) */
 static void put_name(char *buf, size_t len, size_t *o, const char *s,
                      bool lower)
 {
@@ -81,6 +81,18 @@ static void put_name(char *buf, size_t len, size_t *o, const char *s,
     else if (u[0] == 0xc3 && *o > at + 1 && u[1] >= 0x80 && u[1] <= 0x9e
              && u[1] != 0x97)           /* U+00C0..U+00DE, not U+00D7 */
         buf[at + 1] = (char)(u[1] + 32);
+    else if (u[0] == 0xd0 && *o > at + 1)
+    {
+        /* U+0410..U+042F, and the U+0404, 0406, 0407 of Ukrainian */
+        if (u[1] >= 0x90 && u[1] <= 0x9f)
+            buf[at + 1] = (char)(u[1] + 32);
+        else if ((u[1] >= 0xa0 && u[1] <= 0xaf) || u[1] == 0x84 ||
+                 u[1] == 0x86 || u[1] == 0x87)
+        {
+            buf[at] = (char)0xd1;
+            buf[at + 1] = (char)(u[1] >= 0xa0 ? u[1] - 32 : u[1] + 16);
+        }
+    }
 }
 
 size_t locale_format(char *buf, size_t len, const char *pat,

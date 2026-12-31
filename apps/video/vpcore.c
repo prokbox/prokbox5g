@@ -650,6 +650,12 @@ static void annexb_piece(struct vpc *v, uint8_t *p, uint32_t n)
         {
             uint32_t k = n - i < v->nal_left ? n - i : v->nal_left;
 
+            /* a NAL unit's start (one cut by the piece's end within its
+               header keeps its filter) */
+            if (v->nal_new && v->nf_on && h264nf_slice(&v->nf, p + i, k))
+                v->stats.unfiltered++;
+            v->nal_new = false;
+
             i += k;
             v->nal_left -= k;
             continue;
@@ -659,6 +665,7 @@ static void annexb_piece(struct vpc *v, uint8_t *p, uint32_t n)
         if (++v->len_pos == 4)
         {
             v->nal_left = v->nal_acc;
+            v->nal_new = true;
             v->nal_acc = 0;
             v->len_pos = 0;
         }
@@ -766,6 +773,7 @@ static int push_body(struct vpc *v, uint32_t i, bool params)
     }
     v->stage_n = 0;
     v->nal_left = v->len_pos = v->nal_acc = 0;
+    v->nal_new = false;
     if (params && stage_put(v, v->params, v->params_len))
         return -1;
     for (pos = 0; pos < s.size; )
@@ -808,9 +816,17 @@ static int push_body(struct vpc *v, uint32_t i, bool params)
     return 0;
 }
 
+/* the parameter sets once a session, not once a seek */
 static int op_push(void *ctx, uint32_t i, bool params)
 {
-    return push_sample(ctx, i, params);
+    struct vpc *v = ctx;
+    int rc;
+
+    (void)params;
+    rc = push_sample(v, i, v->need_params);
+    if (rc == 0)
+        v->need_params = false;
+    return rc;
 }
 
 /* ---- the session ------------------------------------------------------- */
@@ -826,10 +842,18 @@ static uint32_t open_mode(const struct vpc *v)
 static int open_now(struct vpc *v)
 {
     uint32_t m = open_mode(v);
+    int rc;
+
+    v->need_params = true;
+    v->anew = false;
+    v->drain = 0;
 
     if (m & HP_OPEN_SELFTEST)
         v->selftest_sent = true;
-    return bvp_open(&v->bvp, v->hdr.width, v->hdr.height, m);
+    rc = bvp_open(&v->bvp, v->hdr.width, v->hdr.height, m);
+    if (rc == HP_OK)
+        bvp_lead(&v->bvp);
+    return rc;
 }
 
 static uint32_t sdc_word(uint32_t off)
@@ -927,6 +951,7 @@ static int bring_up(struct vpc *v)
     v->shown_seen = 0;
     v->first_set = false;
     memset(&v->st, 0, sizeof(v->st));
+    memset(v->st_words, 0, sizeof(v->st_words));
     if (v->be->boot() < 0)
         return BVP_E_PORT;
     v->bvp.wire = &v->wire;
@@ -939,6 +964,18 @@ static int bring_up(struct vpc *v)
            again; then the play's, at the band it found */
         v->check_due = false;
         if ((rc = v->be->check(&v->bvp)) != 0)
+            return rc;
+        /* a fresh image for the play.  In the check's own the first packet
+           read as the test clip's bytes, still seen at the FIFO's start
+           though the host read its own back (a 5.5G, 2026-12-29, two films
+           of two): the film was decoded with the clip's parameter sets,
+           every picture garbled, and the errors dropped the check's token,
+           so that the next play checked, and garbled, again */
+        v->be->cut();
+        if (v->be->boot() < 0)
+            return BVP_E_PORT;
+        if ((rc = bvp_attach(&v->bvp, v->be->port)) ||
+            (rc = bvp_hello(&v->bvp)) != HP_OK)
             return rc;
     }
     if ((rc = open_session(v)) != HP_OK)
@@ -998,6 +1035,11 @@ static int session_restart(struct vpc *v)
     return 0;
 }
 
+/* The engine starts again at another key.  Inside the session when it is
+   sound: what isn't posted leaves the FIFO, what is gets decoded first
+   (vpc_tick waits: v->drain), and the last picture stays on the panel.  A
+   CLOSE and OPEN made the image clear the panel at its first picture, a
+   black flash at every seek and drop of a film with borders. */
 static void op_restart(void *ctx)
 {
     struct vpc *v = ctx;
@@ -1008,25 +1050,32 @@ static void op_restart(void *ctx)
         return;
     }
     v->restart_pending = false;
+    if (!v->anew && !v->eos_posted && v->bvp.session && !v->bvp.eos &&
+        !v->bvp.feed_refused)
+    {
+        bvp_unpush(&v->bvp);
+        v->stats.soft++;
+        v->drain = 1;
+        v->drain_at = v->be->port->now_us();
+        v->st.shown_valid = false;
+        return;
+    }
     if (session_restart(v))
         v->resync = true;
 }
 
 /* Samples were skipped (a dropped GOP, the slideshow above 2x) and sit in
    the FIFO unposted: the image would decode them, in order, before
-   anything after them.  Restart and push again from sample i on. */
+   anything after them.  They leave it, and sample i and on go in again. */
 static void restart_from(struct vpc *v, uint32_t i)
 {
     uint32_t k;
 
     v->restart_pending = false;
-    if (session_restart(v))
-    {
-        v->resync = true;
-        return;
-    }
+    v->stats.soft++;
+    bvp_unpush(&v->bvp);
     for (k = i; k < v->eng.pushed; k++)
-        if (push_sample(v, k, k == i) != 0)
+        if (op_push(v, k, false) != 0)
         {
             v->resync = true;   /* reseek at the next tick */
             return;
@@ -1070,7 +1119,7 @@ static void op_post(void *ctx, uint32_t i, int64_t pts_us, bool show)
            start again where the audio is */
         if (rc == BVP_AGAIN)
             v->stats.feed_again++;
-        v->resync = true;
+        v->resync = v->anew = true;
     }
 }
 
@@ -1078,8 +1127,15 @@ static void op_skip(void *ctx, uint32_t i)
 {
     struct vpc *v = ctx;
 
-    (void)i;
+    if (i >= v->eng.pushed)
+        return;                 /* a drop's tail: never in the FIFO */
     v->restart_pending = true;
+    if (i + 1 == v->eng.pushed)
+    {
+        /* all of them skipped: room for the next key at once */
+        bvp_unpush(&v->bvp);
+        v->restart_pending = false;
+    }
 }
 
 /* ---- avcC -------------------------------------------------------------- */
@@ -1128,10 +1184,52 @@ static int load_params(struct vpc *v)
     if (rc <= 0)
         return rc < 0 ? (int)rc : MP4_E_BAD_AVCC;
     v->params_len = (uint32_t)rc;
+    if (!h264nf_params(&v->nf, v->params, v->params_len))
+        v->nf.sps = false;
     return 0;
 }
 
 /* ---- public ------------------------------------------------------------ */
+
+/* The key table after the records, read through the window's memory (empty
+   then) into keys, or only checked (NULL).  The number of keys, or 0: none
+   there, or not a whole and ordered one. */
+static uint32_t read_key_table(struct vpc *v, struct vp_key *keys)
+{
+    uint64_t off = rec_off(v->hdr.count);
+    uint32_t cap = v->win_cap * VIX_RECORD_SIZE / VIX_KEY_SIZE;
+    uint32_t n, i, k, m, at, next = 0;
+    int64_t pts;
+
+    v->win_n = 0;
+    if (v->src->index_read(v->src->ctx, off, v->win, VIX_KEYS_HEADER)
+        != VIX_KEYS_HEADER)
+        return 0;
+    n = vix_keys_count(v->win);
+    if (n > v->hdr.count)
+        return 0;
+    off += VIX_KEYS_HEADER;
+    for (i = 0; i < n; i += m, off += m * VIX_KEY_SIZE)
+    {
+        m = n - i < cap ? n - i : cap;
+        if (v->src->index_read(v->src->ctx, off, v->win, m * VIX_KEY_SIZE)
+            != (long)(m * VIX_KEY_SIZE))
+            return 0;
+        for (k = 0; k < m; k++)
+        {
+            vix_get_key(v->win + k * VIX_KEY_SIZE, &at, &pts);
+            if (at < next || at >= v->hdr.count)
+                return 0;
+            next = at + 1;
+            if (keys)
+            {
+                keys[i + k].index = at;
+                keys[i + k].pts_us = pts;
+            }
+        }
+    }
+    return n;
+}
 
 long vpc_init(struct vpc *v, const struct vpc_source *src,
               const struct vpc_backend *be, void *mem, size_t len)
@@ -1166,7 +1264,9 @@ long vpc_init(struct vpc *v, const struct vpc_source *src,
         return MP4_E_FORMAT;
     if ((rc = load_params(v)) < 0)
         return rc;
-    for (first = 0; first < v->hdr.count; first += n)
+    nkeys = read_key_table(v, NULL);
+    v->key_table = nkeys > 0;
+    for (first = 0; first < v->hdr.count && !v->key_table; first += n)
     {
         uint32_t i;
 
@@ -1201,7 +1301,9 @@ int vpc_keys(struct vpc *v, struct vp_key *keys, uint32_t nkeys)
 {
     uint32_t i, k = 0;
 
-    for (i = 0; i < v->hdr.count; i++)
+    if (v->key_table)
+        k = read_key_table(v, keys);
+    for (i = 0; i < v->hdr.count && !v->key_table; i++)
     {
         struct mp4_sample s;
 
@@ -1437,9 +1539,26 @@ static void chip_report(struct vpc *v, bool refused)
    session (re)started */
 static void still_reset(struct vpc *v)
 {
-    v->shown_wall_us = v->be->port->now_us();
+    v->shown_wall_us = v->decoded_wall_us = v->be->port->now_us();
     v->still_mark = v->eng.stats.posted;
     v->still_data_mark = v->stats.data_waits;
+}
+
+static int64_t frame_us(const struct vpc *v)
+{
+    return v->eng.frame_us ? v->eng.frame_us : 33333;
+}
+
+/* A picture's decode time as STATUS says; before that by its size: above
+   320 wide the frames are in SDRAM (a 5.5G, 2026-12-29: 634x480 took about
+   70 ms) */
+static int64_t work_us(const struct vpc *v)
+{
+    if (v->work_avg_us)
+        return v->work_avg_us;
+    return v->hdr.width > 320
+           ? (int64_t)((v->hdr.width + 15) / 16) * ((v->hdr.height + 15) / 16)
+             * VPC_WORK_BIG_MB_US : VPC_WORK_GUESS_US;
 }
 
 /* How long the image takes from a seek's key to its target (decoded,
@@ -1449,8 +1568,7 @@ static void still_reset(struct vpc *v)
 /* the same from a picture at from_us on (no key: the engine decodes on) */
 static int64_t catchup_from(struct vpc *v, int64_t from_us, int64_t target_us)
 {
-    int64_t per = v->work_avg_us ? v->work_avg_us : VPC_WORK_GUESS_US;
-    int64_t fr = v->eng.frame_us ? v->eng.frame_us : 33333, s_us;
+    int64_t per = work_us(v), fr = frame_us(v), s_us;
 
     if (from_us >= target_us)
         return 0;
@@ -1467,9 +1585,49 @@ static int64_t catchup_us(struct vpc *v, int64_t target_us)
     uint32_t k = vp_key_before(v->keys, v->nkeys, target_us);
     struct mp4_sample s;
 
+    int64_t c;
+
     if (v->eng.paused || record(v, k, &s) < 0)
         return 0;
-    return catchup_from(v, s.pts_us, target_us);
+    c = catchup_from(v, s.pts_us, target_us);
+    /* a seek inside the session waits for the records out first, and for
+       the STATUS that says so */
+    if (c && c < VPC_CATCHUP_MAX_US && !v->anew && !v->fresh)
+        c += v->bvp.in_flight * work_us(v) + VPC_DRAIN_SAID_US;
+    return c;
+}
+
+/* The engine to target_us.  Too slow to catch up and the key far back: its
+   picture now, the next key's at its time, instead of seconds of nothing. */
+static void seek_engine(struct vpc *v, int64_t target_us)
+{
+    int64_t per = work_us(v), fr = frame_us(v);
+    struct mp4_sample s;
+
+    if (4 * per >= 3 * fr &&
+        record(v, vp_key_before(v->keys, v->nkeys, target_us), &s) == 0 &&
+        (target_us - s.pts_us) / fr * per > VPC_CATCHUP_MAX_US)
+        vp_seek_key(&v->eng, target_us);
+    else
+        vp_seek(&v->eng, target_us + catchup_us(v, target_us));
+}
+
+/* Is a dropped GOP's end, the next key, still to come (or due less than
+   VPC_STILL_US ago)?  The picture rightly stands until then. */
+static bool waits_for_key(struct vpc *v, int64_t audio_us)
+{
+    struct mp4_sample s;
+    uint32_t k;
+
+    if (v->bvp.in_flight)
+        return false;
+    if (!v->eng.dropping)       /* the engine has reached it already */
+        return v->eng.posted < v->hdr.count &&
+               record(v, v->eng.posted, &s) == 0 && s.key &&
+               s.pts_us - v->eng.lead_us > audio_us + 4 * frame_us(v);
+    for (k = 0; k < v->nkeys && v->keys[k].index < v->eng.posted; k++)
+        ;
+    return k == v->nkeys || v->keys[k].pts_us + VPC_STILL_US > audio_us;
 }
 
 /* No picture and nothing posted: is the next record to post more than
@@ -1517,6 +1675,7 @@ static void recover(struct vpc *v, int why)
     int rc;
 
     v->failures++;
+    v->healed_at = v->stats.pictures + VPC_HEALED_PICS;
     v->stats.recoveries++;
     say(v, "video: image lost, reloading", why, v->failures);
     if (!v->ub_why)
@@ -1529,7 +1688,9 @@ static void recover(struct vpc *v, int why)
     v->be->cut();
     /* lost on PLL A: the reload runs at 27 MHz, to tell the clock apart
        (session 10) */
-    if (v->pm_fast)
+    /* A big picture can't be decoded in time at 27 MHz: its first reload
+       keeps the clock, and only a second loss ends the pictures */
+    if (v->pm_fast && v->hdr.width <= 320)
     {
         v->open_drop |= HP_OPEN_FAST_CLOCK;
         say(v, "video: reloading at 27 MHz", 0, 0);
@@ -1548,7 +1709,7 @@ static void recover(struct vpc *v, int why)
     {
         int64_t at = v->audio_us + (v->eng.paused ? 0 : v->boot_us);
 
-        vp_seek(&v->eng, at + catchup_us(v, at));
+        seek_engine(v, at);
         still_reset(v);
     }
 }
@@ -1574,6 +1735,13 @@ enum vpc_state vpc_start(struct vpc *v, int64_t audio_us)
     }
     vp_open(&v->eng, &v->ops, v->hdr.count, v->keys, v->nkeys,
             v->hdr.width > 320 ? VPC_LEAD_BIG_US : VPC_LEAD_US);
+    if (v->hdr.width > 320)
+    {
+        v->eng.drop_late_us = VP_DROP_LATE_BIG_US;
+        v->eng.hide_late_us = VP_HIDE_LATE_BIG_US;
+        v->eng.max_in_flight = VP_IN_FLIGHT_BIG;
+        v->nf_on = v->nf.sps;
+    }
     vp_seek(&v->eng, audio_us);
     still_reset(v);
     v->audio_us = audio_us;
@@ -1587,9 +1755,27 @@ enum vpc_state vpc_start(struct vpc *v, int64_t audio_us)
 
 /* The STATUS round trip, never waited on: the reply of the last tick's
    request is read now, and a new one goes out */
+/* Do the session's pictures keep failing to decode (a wrong parameter
+   set)?  A damaged file fails now and then instead. */
+static bool garbled(const struct vpc *v)
+{
+    return v->garbles < VPC_GARBLED_MAX && v->bvp.session &&
+           v->st_words[8] >= VPC_GARBLED_ERRS &&
+           v->st_words[8] >= v->st_words[6] / 2;
+}
+
+/* The picture at pts_us is the last seek's: posted, and not one from
+   before it that came up late */
+static bool seek_shown(const struct vpc *v, int64_t pts_us)
+{
+    return !v->eng.refresh && pts_us >= v->eng.catchup_until_us &&
+           (!v->hold || pts_us <= v->eng.last_posted_pts_us);
+}
+
 static int status(struct vpc *v)
 {
     uint32_t r[BVP_REPLY_WORDS], n;
+    bool took = false;
     int rc;
 
     if (v->status_tag)
@@ -1599,8 +1785,14 @@ static int status(struct vpc *v)
         {
             v->status_tag = 0;
             v->stats.statuses++;
+            took = true;
             if (rc == HP_OK)
+            {
+                /* pictures still come out of the decoder, shown or not */
+                if (n >= 7 && r[6] != v->st_words[6])
+                    v->decoded_wall_us = v->be->port->now_us();
                 memcpy(v->st_words, r, 4 * (n < 16 ? n : 16));
+            }
             /* the first-use check's live invalidation: a decode error or
                a concealed block (not a refused stream: the file's, not
                the unit's) */
@@ -1661,6 +1853,9 @@ static int status(struct vpc *v)
                                                       : r[7];
 
                 v->stats.pictures += moved;
+                if (v->failures &&
+                    (int32_t)(v->stats.pictures - v->healed_at) >= 0)
+                    v->failures = 0;
                 if (v->direct_left && moved >= v->direct_left)
                 {
                     v->direct_left = 0;
@@ -1675,9 +1870,9 @@ static int status(struct vpc *v)
                 v->src_run = 0;
                 v->still_reload_at = 0;
                 still_reset(v);
-                if (v->seek_wall_us && n >= 13 &&
-                    (int64_t)((uint64_t)r[12] << 32 | r[11]) >=
-                        v->eng.catchup_until_us)
+                if (v->seek_wall_us && n >= 13 && !v->drain &&
+                    seek_shown(v, (int64_t)((uint64_t)r[12] << 32 |
+                                            r[11])))
                 {
                     /* a seek's first picture: how long, how late, and
                        how often the data wasn't there yet */
@@ -1693,6 +1888,14 @@ static int status(struct vpc *v)
                         (long)(v->eng.stats.push_waits - v->seek_waits -
                                (v->stats.data_waits - v->seek_data_waits)));
                     v->seek_wall_us = 0;
+                    v->hold_up = true;
+                }
+                if (n >= 16 && r[13])
+                {
+                    v->work_sum_us += r[13];
+                    v->work_n++;
+                    if (r[13] > (uint32_t)frame_us(v))
+                        v->work_over++;
                 }
                 if (n >= 16 && r[13])
                     v->work_avg_us = v->work_avg_us
@@ -1722,9 +1925,16 @@ static int status(struct vpc *v)
             }
         }
     }
+    if (took && v->drain > 1 && --v->drain == 1)
+    {
+        v->drain = 0;           /* all from before the seek is up */
+        v->st.shown_valid = false;
+    }
     if (bvp_refresh(&v->bvp))
         return BVP_E_PORT;
     v->st.in_flight = v->bvp.in_flight;
+    if (v->drain == 1 && !v->bvp.in_flight)
+        v->drain = v->status_tag ? 3 : 2;   /* (one asked before: 3) */
     if (!v->status_tag && v->bvp.session)
     {
         rc = bvp_send(&v->bvp, HP_OP_STATUS, &v->bvp.session, 1,
@@ -1809,7 +2019,7 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
                 give_up(v, rc);
                 return v->state;
             }
-            vp_seek(&v->eng, audio_us + catchup_us(v, audio_us));
+            seek_engine(v, audio_us);
             still_reset(v);
             return v->state;
         }
@@ -1823,6 +2033,7 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
             return v->state;
         }
         /* every tick: the beat comes round every 262 ms (bcmvp.h) */
+        v->bvp.dead_us = v->hdr.width > 320 ? VPC_DEAD_BIG_US : 0;
         if (!bvp_alive(&v->bvp))
         {
             recover(v, BVP_E_TIMEOUT);
@@ -1834,6 +2045,30 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
         {
             if (rc != BVP_E_PORT || !ride_out(v))
                 recover(v, rc);
+            return v->state;
+        }
+        if (v->ovl_owed)
+        {
+            v->ovl_owed--;
+            if (v->ovl_w && ovl_apply(v) >= 0)
+                v->ovl_owed = 0;
+        }
+        if (garbled(v))
+        {
+            /* only another parameter set would end it, and the stream has
+               those at a (re)start alone: a fresh image, from here on */
+            v->garbles++;
+            say(v, "video: garbled, reloading (errors, pictures)",
+                v->st_words[8], v->st_words[6]);
+            v->be->cut();
+            if ((rc = bring_up(v)))
+            {
+                give_up(v, rc);
+                return v->state;
+            }
+            v->resync = false;
+            seek_engine(v, audio_us);
+            still_reset(v);
             return v->state;
         }
         if (v->bvp.feed_refused)
@@ -1854,6 +2089,7 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
                 give_up(v, BVP_E_PROTO);
                 return v->state;
             }
+            v->anew = true;
             vpc_seek(v, audio_us);
             return v->state;
         }
@@ -1881,7 +2117,9 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
                    step 2: the seek went back to a key 90 pictures away,
                    its first picture 512 ms late, and a GOP dropped);
                    past it, a seek is the shorter way */
-                if (k < v->eng.posted)
+                if (v->eng.dropping || v->eng.key_only)
+                    ;           /* on to the next key, as before the pause */
+                else if (k < v->eng.posted)
                 {
                     say(v, "video: resumed past the pictures (ms), "
                         "decoding on", (long)((audio_us - last) / 1000),
@@ -1907,8 +2145,26 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
         {
             v->resync = false;
             v->fresh = false;
-            vp_seek(&v->eng, audio_us + catchup_us(v, audio_us));
+            seek_engine(v, audio_us);
             still_reset(v);
+        }
+        if (v->drain)
+        {
+            /* the engine fills the FIFO and posts nothing; pictures from
+               before the seek say nothing about it */
+            v->st.in_flight = VP_MAX_IN_FLIGHT;
+            v->st.shown_valid = false;
+            if (v->be->port->now_us() - v->drain_at > VPC_DRAIN_US)
+            {
+                say(v, "video: seek: records still out (n)",
+                    (long)v->bvp.in_flight, 0);
+                v->anew = true;
+                if (v->hold)
+                    vp_seek(&v->eng, audio_us);
+                else
+                    seek_engine(v, audio_us);
+                still_reset(v);
+            }
         }
         if (!vp_tick(&v->eng, audio_us, &v->st) &&
             v->eng.posted < v->hdr.count && !v->resync &&
@@ -1928,7 +2184,9 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
         }
         /* paused, the picture rightly stands still: the watchdog's clock
            starts again (session 29: it fired at every resume) */
-        if (!playing || v->eng.paused)
+        if (!playing || v->eng.paused ||
+            waits_for_key(v, audio_us))     /* or a dropped GOP's end: it
+                                               counts from that key's post */
             still_reset(v);
         else if (v->be->port->now_us() - v->audio_moved_us >
                  VPC_AUDIO_STILL_US)
@@ -1947,13 +2205,18 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
         }
         else if (!v->resync &&
                  v->be->port->now_us() - v->shown_wall_us > VPC_STILL_US &&
+                 v->be->port->now_us() - v->decoded_wall_us > VPC_STILL_US &&
+                 !waits_for_key(v, audio_us) &&
                  (v->eng.stats.posted >= v->still_mark + 3 ||
                   stream_behind(v, audio_us)))
         {
             /* records went out and the picture stood still, or none could
                go out and the stream fell behind the audio (day 4c: the
                old rule counted posts only, so a session whose posts had
-               stopped stood still for good): say where the session is,
+               stopped stood still for good); a decoder that is only slow,
+               or a wait for the next key after a drop, is no fault (a
+               5.5G, 2026-12-29: three restarts from the same far key, and
+               the film was given up): say where the session is,
                then start again where the audio is */
             v->stats.stills++;
             if (v->eng.stats.posted < v->still_mark + 3)
@@ -1998,6 +2261,7 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
                 give_up(v, BVP_E_STILL);
                 return v->state;
             }
+            v->anew = true;
             vpc_seek(v, audio_us);
             /* and if the restart doesn't move the picture, a reload */
             v->still_reload_at = (v->be->port->now_us() +
@@ -2005,6 +2269,8 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
             return v->state;
         }
         if (playing && !v->eng.paused && v->still_reload_at &&
+            v->be->port->now_us() - v->decoded_wall_us >
+                VPC_STILL_RELOAD_US / 2 &&
             (int32_t)(v->be->port->now_us() - v->still_reload_at) >= 0)
         {
             /* the restart didn't help (session 30: a stall a pause didn't
@@ -2025,7 +2291,7 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
             {
                 int64_t at = audio_us + v->boot_us;
 
-                vp_seek(&v->eng, at + catchup_us(v, at));
+                seek_engine(v, at);
             }
             still_reset(v);
             return v->state;
@@ -2039,7 +2305,21 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
             say(v, "video: last frame up", v->stats.restarts, 0);
             read_guard(v);
         }
-        if (!playing)
+        /* the held picture decoded and not up: the decoder keeps it until
+           the next packet, so one more goes */
+        if (!v->hold || v->hold_up || v->drain || v->eng.refresh ||
+            v->bvp.in_flight)
+            v->hold_idle_at = 0;
+        else if (!v->hold_idle_at)
+            v->hold_idle_at = v->be->port->now_us() | 1;
+        else if (v->be->port->now_us() - v->hold_idle_at > VPC_NUDGE_US)
+        {
+            v->hold_idle_at = 0;
+            vp_nudge(&v->eng);
+        }
+        if (v->hold || v->drain)
+            *wait_ms = VPC_WAIT_MIN_MS;
+        else if (!playing)
             *wait_ms = 100;
         else
         {
@@ -2073,7 +2353,7 @@ enum vpc_state vpc_tick(struct vpc *v, int64_t audio_us, bool playing,
            and a GOP's tail is dropped, as at start before the pre-roll) */
         if (playing)
             audio_us += v->boot_us;
-        vp_seek(&v->eng, audio_us + catchup_us(v, audio_us));
+        seek_engine(v, audio_us);
         still_reset(v);
         say(v, "video: awake", (long)(audio_us / 1000), 0);
         *wait_ms = 10;
@@ -2093,13 +2373,128 @@ void vpc_seek(struct vpc *v, int64_t audio_us)
     if (v->state == VPC_PLAYING)
     {
         v->fresh = false;
-        vp_seek(&v->eng, audio_us + catchup_us(v, audio_us));
+        seek_engine(v, audio_us);
         still_reset(v);
         v->seek_wall_us = v->be->port->now_us() | 1;
         v->seek_waits = v->eng.stats.push_waits;
         v->seek_data_waits = v->stats.data_waits;
         vclk_race(v);
     }
+}
+
+/* Where a user's seek to target_us lands: there, or at the nearest key when
+   the way from the key before it is long (up to 8 s of pictures decoded
+   unseen); on the target's side of from_us, or a small step could stand
+   still. */
+static int64_t hold_spot(struct vpc *v, int64_t target_us, int64_t from_us)
+{
+    uint32_t lo = 0, hi = v->nkeys;
+    int64_t a, b, spot;
+
+    if (!v->nkeys)
+        return target_us;
+    while (hi - lo > 1)
+    {
+        uint32_t mid = lo + (hi - lo) / 2;
+
+        if (v->keys[mid].pts_us <= target_us)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    a = v->keys[lo].pts_us;
+    if (a >= target_us ||
+        (target_us - a) / frame_us(v) * work_us(v) <= VPC_SNAP_US)
+        return target_us;
+    b = lo + 1 < v->nkeys ? v->keys[lo + 1].pts_us : INT64_MAX;
+    spot = b != INT64_MAX && b - target_us < target_us - a ? b : a;
+    if (target_us > from_us && spot < from_us + VPC_SNAP_STEP_US)
+        spot = b != INT64_MAX ? b : target_us;
+    else if (target_us < from_us && spot > from_us - VPC_SNAP_STEP_US)
+        spot = a;
+    return spot;
+}
+
+int64_t vpc_resume_spot(struct vpc *v, int64_t target_us)
+{
+    int64_t spot = target_us;
+    uint32_t i;
+
+    for (i = 0; i < v->nkeys && v->keys[i].pts_us <= target_us; i++)
+        spot = v->keys[i].pts_us;
+    return (target_us - spot) / frame_us(v) * work_us(v) <= VPC_SNAP_US
+           ? target_us : spot;
+}
+
+int64_t vpc_hold(struct vpc *v, int64_t target_us, int64_t from_us)
+{
+    int64_t spot = hold_spot(v, target_us, from_us);
+
+    if (v->state == VPC_DONE)
+        v->state = VPC_PLAYING;
+    v->audio_us = spot;
+    if (v->state != VPC_PLAYING)
+        return spot;
+    v->audio_moved_us = v->hold_at = v->be->port->now_us();
+    /* the audio's buffer is still at the old place */
+    if (!v->read_direct)
+        v->read_direct = v->hold_direct = true;
+    v->hold = true;
+    v->hold_up = false;
+    v->fresh = false;
+    v->resync = false;
+    vp_pause(&v->eng, true);    /* the picture at spot, then no more */
+    vp_seek(&v->eng, spot);
+    still_reset(v);
+    v->seek_wall_us = v->hold_at | 1;
+    v->seek_waits = v->eng.stats.push_waits;
+    v->seek_data_waits = v->stats.data_waits;
+    v->hold_full = v->seek_waits - v->seek_data_waits;
+    vclk_race(v);
+    return spot;
+}
+
+bool vpc_hold_ready(struct vpc *v)
+{
+    struct mp4_sample s;
+
+    if (!v->hold || v->state != VPC_PLAYING)
+        return true;
+    if (v->be->port->now_us() - v->hold_at > VPC_HOLD_MAX_US)
+        return true;
+    if (!v->hold_up)
+        return false;
+    return v->eng.pushed >= v->hdr.count ||
+           v->eng.stats.push_waits - v->stats.data_waits != v->hold_full ||
+           (record(v, v->eng.pushed, &s) == 0 &&
+            s.pts_us >= v->audio_us + VPC_HOLD_AHEAD_US);
+}
+
+void vpc_hold_end(struct vpc *v)
+{
+    if (!v->hold)
+        return;
+    say(v, "video: seek held (ms, picture up)",
+        (long)((v->be->port->now_us() - v->hold_at) / 1000), v->hold_up);
+    if (!v->hold_up && v->state == VPC_PLAYING)
+    {
+        say(v, "video: no picture: posted, pushed", v->eng.posted,
+            v->eng.pushed);
+        say(v, "video: no picture: in flight, drain", v->bvp.in_flight,
+            v->drain);
+        say(v, "video: no picture: until, posted ms",
+            (long)(v->eng.catchup_until_us / 1000),
+            (long)(v->eng.last_posted_pts_us / 1000));
+        say(v, "video: no picture: decoded, shown", (long)v->st_words[6],
+            (long)v->st_words[7]);
+    }
+    v->hold = false;
+    if (v->hold_direct && !v->direct_left)
+        v->read_direct = false;
+    v->hold_direct = false;
+    v->audio_moved_us = v->be->port->now_us();
+    if (v->state == VPC_PLAYING)
+        still_reset(v);
 }
 
 void vpc_set_speed(struct vpc *v, int percent)
@@ -2140,13 +2535,32 @@ int vpc_overlay_slide(struct vpc *v, uint32_t x, uint32_t y, uint32_t w,
         v->ovl_h = h > VPC_PANEL_H - y ? VPC_PANEL_H - y : h;
         v->ovl_src = src;
         v->ovl_pitch = pitch;
+        if (v->ovl_keep && v->ovl_w * v->ovl_h <= VPC_OVL_KEEP_PX)
+        {
+            /* our own copy: a restart puts the strip up again while the
+               shell may be half way through drawing the next one (on the
+               other core, behind its cache: a scrub showed torn strips) */
+            uint32_t r;
+
+            for (r = 0; r < v->ovl_h; r++)
+                memcpy(v->ovl_keep + r * v->ovl_w, src + r * pitch,
+                       2 * v->ovl_w);
+            v->ovl_src = v->ovl_keep;
+            v->ovl_pitch = v->ovl_w;
+        }
     }
     else
         v->ovl_w = v->ovl_h = 0;
     /* asleep or between sessions: the next OPEN puts it up */
     if (!live)
         return 0;
-    return ovl_apply_slide(v, slide);
+    {
+        int rc = ovl_apply_slide(v, slide);
+
+        /* the port was busy: vpc_tick sends it again */
+        v->ovl_owed = rc < 0 && v->ovl_w ? VPC_OVL_TRIES : 0;
+        return rc;
+    }
 }
 
 int vpc_overlay(struct vpc *v, uint32_t x, uint32_t y, uint32_t w,
@@ -2326,6 +2740,17 @@ void vpc_stop(struct vpc *v)
         say(v, "video: end: audio stalls", v->stats.audio_stills, 0);
         if (v->vclk_on)
             vclk_sum(v);
+        /* does the film decode in time: the average of the packets STATUS
+           saw, and how many of them took longer than a frame */
+        if (v->work_n)
+            say(v, "video: end: work us, frame us",
+                (long)(v->work_sum_us / v->work_n), (long)frame_us(v));
+        say(v, "video: end: over a frame, of", (long)v->work_over,
+            (long)v->work_n);
+        say(v, "video: end: unfiltered, hidden late",
+            (long)v->stats.unfiltered, (long)v->eng.stats.hidden_late);
+        say(v, "video: end: seeks inside, dropped GOPs",
+            (long)v->stats.soft, (long)v->eng.stats.dropped_gops);
         say(v, "video: end: stills, reloads", v->stats.stills,
             v->stats.reloads);
         if (v->stats.src_skips || v->stats.piece_waits)

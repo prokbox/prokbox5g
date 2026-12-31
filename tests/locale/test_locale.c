@@ -107,6 +107,9 @@ static void order(const char *what, const char *pat, const char *want)
     eq(what, o, want);
 }
 
+static const char *cyr;
+static const char *cyr_month(int mon) { (void)mon; return cyr; }
+
 int main(void)
 {
     /* Friday 13 November 2026, 7:05 and 19:05 */
@@ -166,6 +169,24 @@ int main(void)
 
     /* the syntax itself */
     fmt("lower", 2, false, "$_M|$_D|$M|$$|$q", &am, "nov|vr|Nov|$|$q");
+    {
+        /* Ukrainian month names: U+0410..U+042F in both UTF-8 rows, and
+           the capitals outside them (Ukrainian I with one and two dots) */
+        static const char *const up[4] = { "\xd0\x9b", "\xd0\xa1",
+                                           "\xd0\x86", "\xd0\x87" };
+        static const char *const low[4] = { "\xd0\xbb", "\xd1\x81",
+                                            "\xd1\x96", "\xd1\x97" };
+        int i;
+
+        for (i = 0; i < 4; i++)
+        {
+            n = names(0, false);
+            cyr = up[i];
+            n.month = cyr_month;
+            locale_format(b, sizeof(b), "$_M", &am, &n);
+            eq("cyrillic lower", b, low[i]);
+        }
+    }
     fmt("nested t", 0, true, "[$t]", &am, "[7:05 AM]");
     /* cut on a character boundary: never half a UTF-8 sequence */
     n = names(3, false);

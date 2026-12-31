@@ -276,9 +276,10 @@ void     ui_arena_reset(uint16_t mark); /* mark <= top, else logged and
  * contract commit, target (ARM) / sim (64-bit): playlists 2,324 / 2,400,
  * browse 216 / 320, book page 148 / 224, choice 148 / 224. tests/arena
  * sums the deepest chains of section 4.1 from these bounds. */
-#define UI_ARENA_B_PLAYLISTS    2416    /* screens/playlists.c (U1); +8 sim:
+#define UI_ARENA_B_PLAYLISTS    3456    /* screens/playlists.c (U1); +8 sim:
                                            #69 list has_mark; +8 sim: #286
-                                           the list's unplayable */
+                                           the list's unplayable; +1,040:
+                                           the rows' covers and counts */
 #define UI_ARENA_B_BROWSE       512     /* screens/browse.c (U1) */
 #define UI_ARENA_B_BOOK_PAGE    320     /* screens/audiobooks.c (U1) */
 #define UI_ARENA_B_CHOICE       384     /* screens/settings.c choice (U2a) */

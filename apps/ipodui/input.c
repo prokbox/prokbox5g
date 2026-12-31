@@ -31,6 +31,7 @@
 #include "misc.h"
 #include "logf.h"
 #include "powermgmt.h"
+#include "ipodui/usbscreen.h"
 #include "ipodui/sleep.h"
 #include "ipodui/input.h"
 #include "ipodui/fe_be.h"         /* P19 MF-4: the pixel fence */
@@ -239,6 +240,18 @@ bool ui_input_get(struct ui_input *in, int timeout)
                 return false;
             }
 #endif
+            if (btn == SYS_USB_ASK)
+            {
+                ui_unlit_sysevent(SYS_USB_CONNECTED, 0);
+                btn = ui_usb_choose();
+                ui_invalidate(UI_DIRTY_ALL);
+                ui_unlit_foreign_draw();
+                if (btn == BUTTON_NONE)
+                {
+                    lcd_set_viewport(NULL);
+                    return false;
+                }
+            }
             if (btn == SYS_POWEROFF || btn == SYS_REBOOT)
             {
                 /* #316: a restart (new software) saves as a power-off */

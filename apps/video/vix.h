@@ -46,6 +46,8 @@
 #define VIX_RECORD_SIZE 12
 #define VIX_VERSION     1
 #define VIX_UNITS       1000            /* PTS units per second */
+#define VIX_KEYS_HEADER 8               /* after the records: "KEYS", n */
+#define VIX_KEY_SIZE    8               /* then n of: sample, PTS in ms */
 #define VIX_NAME_LEN    16              /* hex digits in vix_name() */
 #define VIX_SCRATCH_MIN (MP4_SCRATCH_MIN + VIX_RECORD_SIZE)
 
@@ -66,6 +68,14 @@ struct vix_header
    hold: 16 MB or more, past 64 GB, or a negative PTS). */
 long vix_write(const struct mp4_movie *m, void *scratch, size_t scratch_len,
                vix_write_fn write, void *ctx);
+
+/* The key table after the last record, so that a start needs no walk over
+   every record: its header (n keys; 0: none there), then the key samples in
+   order.  An index without one (older, or every sample a key) is scanned. */
+void vix_keys_header(uint8_t *p, uint32_t n);
+uint32_t vix_keys_count(const uint8_t *p);
+void vix_put_key(uint8_t *p, uint32_t sample, int64_t pts_us);
+void vix_get_key(const uint8_t *p, uint32_t *sample, int64_t *pts_us);
 
 /* 0 and *h filled, or MP4_E_FORMAT. */
 int vix_read_header(const uint8_t *buf, struct vix_header *h);

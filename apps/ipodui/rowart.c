@@ -30,6 +30,7 @@
 #include "logf.h"
 #include "ipodui/theme.h"
 #include "ipodui/paint.h"
+#include "tagcache.h"
 #include "ipodui/artcache.h"
 #include "ipodui/anim.h"
 #include "ipodui/ptrace.h"
@@ -39,31 +40,35 @@
 /* Keys remembered: thumbnails held (state OK, a pixel slot each) plus the
  * answers that need no pixels (no art, not built yet), so a row never
  * asks twice. */
-#define ROWART_KEYS     32
+#define ROWART_XKEYS    16          /* beyond the thumbnails' own keys */
+#define ROWART_KEEP     (16 * 1024 * 1024)  /* left free for the rest */
+#define ROWART_SMALL_DB 15000       /* tracks: a 32 MB unit has room */
 #define ST_NONE         (-128)
 
 struct key_ent {
     uint64_t key;
     uint32_t used;              /* clock stamp of the last draw */
     int8_t   state;             /* enum artcache_result, ST_NONE = free */
-    int8_t   slot;              /* pixel slot (state OK), else -1 */
+    int16_t  slot;              /* pixel slot (state OK), else -1 */
 };
 
 struct rowart {
     uint32_t clock;
     int      commit_seq;        /* artcache_commit_seq() at last poll */
     int      alt;               /* glyph in the second tile, -1 none */
-    struct key_ent k[ROWART_KEYS];
+    struct key_ent k[];         /* nkeys */
     /* then: 2 glyph tiles of box x box (the note; podcast or book),
-     * ROWART_THUMBS thumbs of tw x th */
+     * nthumbs thumbs of tw x th */
 };
 
 static int handle;              /* 0: none */
 static int box, tw, th;         /* art box; thumbnail size (art cache) */
+static int nthumbs = ROWART_THUMBS, nkeys = ROWART_THUMBS + ROWART_XKEYS;
 
 static size_t hdr_bytes(void)
 {
-    return ALIGN_UP(sizeof(struct rowart), sizeof(fb_data) * 2);
+    return ALIGN_UP(sizeof(struct rowart) + nkeys * sizeof(struct key_ent),
+                    sizeof(fb_data) * 2);
 }
 
 static fb_data *tile_px(struct rowart *r, int tile)
@@ -200,8 +205,24 @@ bool ui_rowart_init(void)
     box = ui_theme->art_box;
     tw = d->w;
     th = d->h;
+    {
+        long n = tagcache_ui_disk_entries();
+        size_t one = (size_t)tw * th * sizeof(fb_data), avail;
+
+        /* a small library leaves room for every cover it has; a large one
+         * needs the RAM for itself (docs/hardware.md, the buffer floor) */
+        if (n > 0 && n <= ROWART_SMALL_DB)
+        {
+            avail = core_allocatable();
+            nthumbs = ROWART_THUMBS_MAX;
+            while (nthumbs > ROWART_THUMBS
+                   && avail < ROWART_KEEP + nthumbs * one)
+                nthumbs /= 2;
+            nkeys = nthumbs + ROWART_XKEYS;
+        }
+    }
     bytes = hdr_bytes() + (2 * (size_t)box * box
-                           + (size_t)ROWART_THUMBS * tw * th) * sizeof(fb_data);
+                           + (size_t)nthumbs * tw * th) * sizeof(fb_data);
     handle = core_alloc(bytes);
     if (handle <= 0)
     {
@@ -211,8 +232,8 @@ bool ui_rowart_init(void)
         return false;
     }
     r = core_get_data(handle);
-    memset(r, 0, sizeof(*r));
-    for (i = 0; i < ROWART_KEYS; i++)
+    memset(r, 0, hdr_bytes());
+    for (i = 0; i < nkeys; i++)
     {
         r->k[i].state = ST_NONE;
         r->k[i].slot = -1;
@@ -221,7 +242,7 @@ bool ui_rowart_init(void)
     render_tile(tile_px(r, 0), note_cov, NOTE_W, NOTE_H, &note_gloss);
     r->alt = -1;                /* drawn on first use (blit_glyph()) */
     logf("ipodui: rowart %lu B (box %d, thumbs %dx%d x %d)",
-         (unsigned long)bytes, box, tw, th, ROWART_THUMBS);
+         (unsigned long)bytes, box, tw, th, nthumbs);
     return true;
 }
 
@@ -230,7 +251,7 @@ bool ui_rowart_init(void)
 static struct key_ent *find(struct rowart *r, uint64_t key)
 {
     int i;
-    for (i = 0; i < ROWART_KEYS; i++)
+    for (i = 0; i < nkeys; i++)
         if (r->k[i].state != ST_NONE && r->k[i].key == key)
             return &r->k[i];
     return NULL;
@@ -248,7 +269,7 @@ static struct key_ent *new_entry(struct rowart *r)
     struct key_ent *best = NULL;
     int i;
 
-    for (i = 0; i < ROWART_KEYS; i++)
+    for (i = 0; i < nkeys; i++)
     {
         struct key_ent *e = &r->k[i];
         if (e->state == ST_NONE)
@@ -264,12 +285,12 @@ static struct key_ent *new_entry(struct rowart *r)
  * (whose key is forgotten). */
 static int new_slot(struct rowart *r)
 {
-    bool taken[ROWART_THUMBS];
+    bool taken[ROWART_THUMBS_MAX];
     struct key_ent *lru = NULL;
     int i;
 
     memset(taken, 0, sizeof(taken));
-    for (i = 0; i < ROWART_KEYS; i++)
+    for (i = 0; i < nkeys; i++)
     {
         struct key_ent *e = &r->k[i];
         if (e->state == ARTCACHE_OK && e->slot >= 0)
@@ -279,7 +300,7 @@ static int new_slot(struct rowart *r)
                 lru = e;
         }
     }
-    for (i = 0; i < ROWART_THUMBS; i++)
+    for (i = 0; i < nthumbs; i++)
         if (!taken[i])
             return i;
     i = lru->slot;
@@ -412,6 +433,32 @@ bool ui_rowart_draw(uint64_t key, enum ui_rowart_glyph glyph, int x, int y,
     return true;
 }
 
+int ui_rowart_capacity(void)
+{
+    return handle > 0 ? nthumbs : 0;
+}
+
+bool ui_rowart_prefetch(uint64_t key)
+{
+    struct rowart *r;
+    struct key_ent *e;
+
+    if (handle <= 0 || !key)
+        return true;
+    r = core_get_data(handle);
+    e = find(r, key);
+    if (!e)
+    {
+        e = new_entry(r);
+        e->key = key;
+        e->slot = -1;
+        e->state = ARTCACHE_PENDING;
+        r = fetch(&e);
+    }
+    e->used = ++r->clock;
+    return e->state != ARTCACHE_PENDING && e->state != ARTCACHE_ERR;
+}
+
 bool ui_rowart_poll(void)
 {
     struct rowart *r;
@@ -428,7 +475,7 @@ bool ui_rowart_poll(void)
     if (seq == r->commit_seq)
         return false;
     r->commit_seq = seq;
-    for (i = 0; i < ROWART_KEYS; i++)
+    for (i = 0; i < nkeys; i++)
         if (r->k[i].state == ARTCACHE_PENDING || r->k[i].state == ARTCACHE_ERR)
         {
             drop(&r->k[i]);
@@ -445,7 +492,7 @@ void ui_rowart_flush(void)
     if (handle <= 0)
         return;
     r = core_get_data(handle);
-    for (i = 0; i < ROWART_KEYS; i++)
+    for (i = 0; i < nkeys; i++)
         drop(&r->k[i]);
 }
 

@@ -36,6 +36,8 @@
  *                        U+0080..U+009F (firmware/include/font_shell_map.h)
  *   CONVTTF_FB=<file>    fallback face (DejaVu Sans) for the glyphs the
  *                        main font lacks (see shell_fallback[])
+ *   CONVTTF_ALT=<letters> alternates of these letters (see
+ *                        shell_char_index())
  *   CONVTTF_LSB=clip     negative left bearings (see shell_lsb()): ink
  *                        left of the pen origin is dropped instead of the
  *                        whole glyph moving right; CONVTTF_LSB_REPORT=1
@@ -420,8 +422,65 @@ static const struct shell_fb {
     { 0x266C, 100, 24,  0 },    /* beamed sixteenth notes */
 };
 
+/* Without CONVTTF_FB: what the main font lacks takes its own nearest glyph,
+ * so no other face (and licence) gets into the file. */
+static const unsigned short own_same[][2] = {
+    { 0x0210, 'R' }, { 0x0211, 'r' }, { 0x0214, 'U' }, { 0x0215, 'u' },
+    { 0x2669, 0x266A }, { 0x266C, 0x266B },
+};
+
+/* Without CONVTTF_FB: letters of African and phonetic alphabets the Heros
+ * set never had, left out so the list font stays under MAX_FONT_SIZE
+ * (firmware/font.c) and whole in RAM. */
+static int own_skipped(FT_ULong c)
+{
+    static const unsigned short skip[] = {
+        0x0180, 0x0181, 0x0186, 0x018A, 0x018D, 0x018F, 0x0190, 0x0193,
+        0x0194, 0x0196, 0x0197, 0x019A, 0x019B, 0x019E, 0x01B1, 0x01B7,
+        0x01BF, 0x01C0, 0x01C1, 0x01C2, 0x01C3, 0x01D5, 0x01D6, 0x01E2,
+        0x01E3, 0x01E4, 0x01E5, 0x01EE, 0x01EF, 0x01F7, 0x01F8, 0x01F9,
+        0x021C, 0x021D, 0x021E, 0x021F, 0x0220, 0x0222, 0x0223, 0x0226,
+        0x0227, 0x023A, 0x023B, 0x023C, 0x023D, 0x023E, 0x0241, 0x0242,
+        0x0243, 0x0244, 0x0245, 0x0248, 0x0249,
+    };
+    unsigned i;
+    for (i = 0; i < sizeof(skip) / sizeof(skip[0]); i++)
+        if (skip[i] == c)
+            return 1;
+    return 0;
+}
+
 static const struct shell_fb *fb_pending;   /* set by shell_char_index() */
-static FT_Face fb_face;
+static FT_Face fb_face, cyr_face;
+
+/* Cyrillic (CONVTTF_CYR=<file>, DejaVu Sans Condensed of the same weight):
+ * Heros has none. Letters that look like a Latin (or Greek) one take that
+ * Heros glyph; the rest come from the Cyrillic face, with the height of
+ * their class (capitals, small letters) fitted to Heros' hinted one.
+ * CONVTTF_CYR_BOLD: extra stem weight, 1/64 px (may be negative).
+ * Drawn: Russian, Ukrainian, Belarusian, Serbian, Macedonian, Bulgarian. */
+static const unsigned short cyr_same[][2] = {
+    { 0x0401, 0x00CB }, { 0x0405, 'S' }, { 0x0406, 'I' }, { 0x0407, 0x00CF },
+    { 0x0408, 'J' }, { 0x0410, 'A' }, { 0x0412, 'B' }, { 0x0413, 0x0393 },
+    { 0x0415, 'E' }, { 0x041A, 'K' }, { 0x041C, 'M' }, { 0x041D, 'H' },
+    { 0x041E, 'O' }, { 0x041F, 0x03A0 }, { 0x0420, 'P' }, { 0x0421, 'C' },
+    { 0x0422, 'T' }, { 0x0425, 'X' }, { 0x0430, 'a' }, { 0x0435, 'e' },
+    { 0x043E, 'o' }, { 0x0440, 'p' }, { 0x0441, 'c' }, { 0x0443, 'y' },
+    { 0x0445, 'x' }, { 0x0451, 0x00EB }, { 0x0455, 's' }, { 0x0456, 'i' },
+    { 0x0457, 0x00EF }, { 0x0458, 'j' },
+};
+
+static int cyr_wanted(FT_ULong c)
+{
+    return getenv("CONVTTF_CYR")
+           && ((c >= 0x0401 && c <= 0x045F && c != 0x040D && c != 0x0450
+                && c != 0x045D) || c == 0x0490 || c == 0x0491);
+}
+
+static int cyr_small(FT_ULong c)
+{
+    return (c >= 0x0430 && c <= 0x045F) || c == 0x0491;
+}
 static FT_F26Dot6 fb_w, fb_h;
 static FT_UInt fb_hres, fb_vres;
 
@@ -447,6 +506,29 @@ static FT_Face fb_open(FT_Library lib)
     return fb_face;
 }
 
+/* top of a glyph's hinted outline, 26.6 */
+static FT_Pos glyph_top(FT_Face f, FT_ULong c, FT_Int32 flags)
+{
+    FT_BBox b;
+    if (FT_Load_Glyph(f, FT_Get_Char_Index(f, c),
+                      shell_load_flags(flags) & ~FT_LOAD_RENDER))
+        return 0;
+    FT_Outline_Get_CBox(&f->glyph->outline, &b);
+    return b.yMax;
+}
+
+static FT_Face cyr_open(FT_Library lib)
+{
+    if (!cyr_face) {
+        if (FT_New_Face(lib, getenv("CONVTTF_CYR"), 0, &cyr_face)) {
+            fprintf(stderr, "convttf-shell: CONVTTF_CYR unreadable\n");
+            exit(1);
+        }
+        FT_Set_Char_Size(cyr_face, fb_w, fb_h, fb_hres, fb_vres);
+    }
+    return cyr_face;
+}
+
 /* Load the main font's placeholder glyph unrendered, then render the
  * fitted fallback outline in its slot, so convttf.c reads face->glyph as
  * for any other glyph (tracking and CONVTTF_LSB apply as usual). */
@@ -454,7 +536,9 @@ static FT_Error shell_load_fallback(FT_Face face, FT_UInt idx, FT_Int32 flags,
                                     const struct shell_fb *fb)
 {
     FT_GlyphSlot g = face->glyph;
-    FT_Face src = fb_open(g->library);
+    int cyr = cyr_wanted(fb->code);
+    FT_Face src = cyr ? cyr_open(g->library) : fb_open(g->library);
+    FT_Pos want = 0, have = 0;
     FT_Outline o, saved;
     FT_Matrix m;
     FT_Pos bold = fb->bold;
@@ -462,6 +546,16 @@ static FT_Error shell_load_fallback(FT_Face face, FT_UInt idx, FT_Int32 flags,
     FT_Fixed lin;
     FT_Error err;
 
+    if (cyr) {
+        want = glyph_top(face, cyr_small(fb->code) ? 'x' : 'H', flags);
+        have = glyph_top(src, cyr_small(fb->code) ? 'x' : 'H', flags);
+        if (getenv("CONVTTF_CYR_BOLD"))
+            bold += atoi(getenv("CONVTTF_CYR_BOLD"));
+    }
+    if (!FT_Get_Char_Index(src, fb->code)) {
+        fprintf(stderr, "convttf-shell: no glyph U+%04X\n", fb->code);
+        exit(1);
+    }
     err = FT_Load_Glyph(src, FT_Get_Char_Index(src, fb->code),
                         shell_load_flags(flags) & ~FT_LOAD_RENDER);
     if (err || src->glyph->format != FT_GLYPH_FORMAT_OUTLINE)
@@ -476,9 +570,17 @@ static FT_Error shell_load_fallback(FT_Face face, FT_UInt idx, FT_Int32 flags,
         m.xy = m.yx = 0;
         FT_Outline_Transform(&o, &m);
     }
+    if (cyr && want > 0 && have > 0 && want != have) {
+        m.xx = 0x10000;
+        m.yy = FT_DivFix(want, have);
+        m.xy = m.yx = 0;
+        FT_Outline_Transform(&o, &m);
+    }
     if (w)
         bold += (FT_Pos)(atof(w) * 64.0);
-    if (bold && o.n_points)
+    if (cyr && bold && o.n_points)      /* stems only: heights are fitted */
+        FT_Outline_EmboldenXY(&o, bold, 0);
+    else if (bold && o.n_points)
         FT_Outline_EmboldenXY(&o, bold, bold);
     if (fb->dy)
         FT_Outline_Translate(&o, 0, fb->dy);
@@ -535,25 +637,68 @@ static FT_Error shell_load_char(FT_Face face, FT_ULong code, FT_Int32 flags)
  * returned is a placeholder (the main font's '.') whose glyph slot
  * shell_load_glyph() then fills from the fallback face. convttf.c always
  * loads right after it asks for an index. */
-static FT_UInt shell_char_index(FT_Face face, FT_ULong code)
+static FT_UInt shell_char_index_plain(FT_Face face, FT_ULong code)
 {
     FT_UInt idx;
     const struct shell_fb *fb;
+    static struct shell_fb cyr;
+    unsigned i;
 
     fb_pending = NULL;
     if (!getenv("CONVTTF_CP1252"))
         return FT_Get_Char_Index(face, code);
+    if (code > 0x024F && !cyr_wanted(code))
+        return 0;                       /* the range only reaches Cyrillic */
+    if (!getenv("CONVTTF_FB") && own_skipped(code))
+        return 0;
     if (code >= 0x80 && code <= 0x9F) {
         if (!font_shell_slot[code - 0x80])
             return 0;
         code = font_shell_slot[code - 0x80];
     }
+    if (cyr_wanted(code)) {
+        for (i = 0; i < sizeof(cyr_same) / sizeof(cyr_same[0]); i++)
+            if (cyr_same[i][0] == code
+                && (idx = FT_Get_Char_Index(face, cyr_same[i][1])) != 0)
+                return idx;
+        cyr.code = code;
+        cyr.scale = 100;
+        fb_pending = &cyr;
+        return FT_Get_Char_Index(face, '.');
+    }
     idx = FT_Get_Char_Index(face, code);
+    for (i = 0; !idx && !getenv("CONVTTF_FB")
+                && i < sizeof(own_same) / sizeof(own_same[0]); i++)
+        if (own_same[i][0] == code)
+            idx = FT_Get_Char_Index(face, own_same[i][1]);
     if (!idx && (fb = fb_find(code)) != NULL) {
         fb_pending = fb;
         return FT_Get_Char_Index(face, '.');
     }
     return idx;
+}
+
+/* CONVTTF_ALT=<letters>: each of them, and its accented forms, takes the
+ * main font's alternate of the same glyph name + ".a" when it has one
+ * (Source Sans 3: g with a single storey). */
+static FT_UInt shell_char_index(FT_Face face, FT_ULong code)
+{
+    const char *alt = getenv("CONVTTF_ALT");
+    FT_UInt idx = shell_char_index_plain(face, code), a;
+    char name[64];
+
+    if (!alt || !idx || fb_pending || FT_Get_Glyph_Name(face, idx, name, 60)
+        || !strchr(alt, name[0]))
+        return idx;
+    /* "g", "gbreve", "gcaron" ... but not "germandbls" or "greater" */
+    if (name[1] && strncmp(name + 1, "breve", 5) && strncmp(name + 1, "caron", 5)
+        && strncmp(name + 1, "circumflex", 10)
+        && strncmp(name + 1, "dotaccent", 9)
+        && strncmp(name + 1, "commaaccent", 11))
+        return idx;
+    strcat(name, ".a");
+    a = FT_Get_Name_Index(face, name);
+    return a ? a : idx;
 }
 
 static FT_Error shell_set_size(FT_Face face, FT_F26Dot6 w, FT_F26Dot6 h,

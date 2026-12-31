@@ -70,6 +70,7 @@
 #include "ipodui/vlimit.h"
 #include "ipodui/panelart.h"
 #include "ipodui/ab_book.h"
+#include "ipodui/np_playback.h"         /* np_pb_set_repeat() */
 #include "ipodui/library.h"
 #include "ipodui/anim.h"
 #include "ipodui/screen_stack.h"
@@ -143,15 +144,14 @@ static void act_shuffle(void)
 
 static void act_repeat(void)
 {
-    /* stock order: Off -> One -> All -> Off */
-    switch (global_settings.repeat_mode)
+    /* stock order: Off -> One -> All -> Off; an album repeated from Now
+     * Playing goes on to Off as well */
+    switch (np_pb_repeat_shelf())
     {
-        case REPEAT_OFF: global_settings.repeat_mode = REPEAT_ONE; break;
-        case REPEAT_ONE: global_settings.repeat_mode = REPEAT_ALL; break;
-        default:         global_settings.repeat_mode = REPEAT_OFF; break;
+        case NP_REPEAT_OFF: np_pb_set_repeat(NP_REPEAT_ONE); break;
+        case NP_REPEAT_ONE: np_pb_set_repeat(NP_REPEAT_ALL); break;
+        default:            np_pb_set_repeat(NP_REPEAT_OFF); break;
     }
-    if (audio_status() & AUDIO_STATUS_PLAY)
-        audio_flush_and_reload_tracks();
     changed();
 }
 
@@ -222,6 +222,7 @@ static int shuffle_art(void)
 static int repeat_lang(void)
 {
     return global_settings.repeat_mode == REPEAT_ONE ? LANG_IPODUI_ONE :
+           np_pb_repeat_shelf() == NP_REPEAT_ALBUM ? LANG_ID3_ALBUM :
            global_settings.repeat_mode == REPEAT_ALL ? LANG_ALL : LANG_OFF;
 }
 

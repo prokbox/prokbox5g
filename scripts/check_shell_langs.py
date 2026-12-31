@@ -27,7 +27,8 @@
     scripts/check_shell_langs.py [--root DIR] [--lang L ...]
 
 For each language Settings > Language offers besides English
-(apps/ipodui/screens/language.c: deutsch, nederlands, japanese), against
+(apps/ipodui/screens/language.c: deutsch, nederlands, ukrainian, japanese),
+against
 apps/lang/english.lang:
   - every phrase with a shell target (ipodui, ipodui_devmode,
     ipodui_modules) has a translation for each of its targets (a missing
@@ -59,7 +60,7 @@ read its inputs (a check that read nothing never passes).
 """
 import argparse, glob, os, re, struct, sys
 
-LANGS = ('deutsch', 'nederlands', 'japanese')
+LANGS = ('deutsch', 'nederlands', 'ukrainian', 'japanese')
 CJK_LANGS = ('japanese',)
 # The companion's code windows and bit bases (firmware/export/font_sparse.h
 # font_sparse_bit(), 0.9.0's sparse ShellCJK form; gen_cjk.py WINDOWS)

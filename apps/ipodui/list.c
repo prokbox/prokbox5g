@@ -46,8 +46,10 @@
 /* Marquee (the selected row only, no boost: ~20 fps, one row band) */
 #define MQ_DELAY        HZ      /* still before the first scroll */
 #define MQ_PAUSE        HZ      /* still after each lap */
-#define MQ_STEP_TICKS   5
-#define MQ_STEP_PX      2       /* 40 px/s */
+/* 33 px/s, a pixel at a time: at 2 px a step the letters' 1 to 2 px stems
+ * showed twice on the slow panel and flickered (a 5.5G, 2026-12-30) */
+#define MQ_STEP_TICKS   3
+#define MQ_STEP_PX      1
 #define MQ_GAP          40      /* end of the text to its repeat */
 #define MQ_SEG          LCD_WIDTH   /* F2 image segment width */
 

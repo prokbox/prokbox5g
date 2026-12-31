@@ -1,0 +1,39 @@
+# Back from Music to the main menu: its row owes the slideshow another
+# cover (ui_panel_row()), drawn at once.  Only the list column slides, and
+# the header band is pushed at full width, so the panel under it has to go
+# to the LCD in the same pass ("update panel"): before, the new cover's top
+# rows sat over the old cover until the pan began, about a second later.
+# (The recorder and the shots read the framebuffer, which was right all
+# along: the pushes are what this checks.)
+#   SIM_BUILD=build/sim-ui scripts/shots.sh tests/ui/ipodui-panel-back-fresh.script
+# needs: library
+# drift: live
+# golden: skip
+# timeout: 90
+# logbetween: m1 m2 panel cover key=\w+ set=0 how=row
+# logbetween: m1 m2 update panel
+# logbetween: m3 m4 panel cover key=\w+ set=0 how=row
+# logbetween: m3 m4 update panel
+
+wait 1000
+bcm_drift off
+wait_db 30000
+sim_clock 15:04
+clock_format 24
+battery 100
+wait 2500
+key SELECT          # Music (split to split: the list column slides)
+wait 1500
+ab_mark m1
+key MENU
+wait 600            # inside the new cover's hold: no pan has pushed yet
+ab_mark m2
+wait 2500
+key SELECT
+wait 1500
+ab_mark m3
+key MENU
+wait 600
+ab_mark m4
+shot rest
+quit

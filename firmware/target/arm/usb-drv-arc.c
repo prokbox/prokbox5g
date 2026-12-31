@@ -655,6 +655,13 @@ void usb_drv_init(void)
 
     usb_drv_int_enable(true);
 
+    /* Interrupts at once. The reset leaves a threshold (8 microframes on
+     * these cores: 1 ms), and a Bulk-Only command waits for two of them,
+     * its CBW and its data: 2.25 ms a command whatever its size, too slow
+     * for macOS's FAT sweep (docs/usb-speed.md, 2026-12-31) */
+    DSTAT(dstats.usbcmd = REG_USBCMD);
+    REG_USBCMD = (REG_USBCMD & ~USBCMD_ITC) | USBCMD_ITC_NO_THRESHOLD;
+
     /* go go go */
     REG_USBCMD |= USBCMD_RUN;
 

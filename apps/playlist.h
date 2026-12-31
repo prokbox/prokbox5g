@@ -182,6 +182,18 @@ int playlist_delete_range_ipodui(struct playlist_info* playlist,
                                  int first, int count);
 /* #109 queue by database index (docs/design/queue-by-index.md) */
 int playlist_reserve_ipodui(int n, bool keep);
+/* The entry at 'index' of the queue just built is the track that plays:
+ * it plays on, only what follows it is new */
+void playlist_keep_ipodui(int index);
+/* The current queue is the one the boot resumed: nothing replaced it */
+bool playlist_resumed_ipodui(void);
+/* The Songs order of an earlier shuffle again (seed 0: the order stays),
+ * with its first and its current entry; what plays plays on */
+void playlist_again_ipodui(unsigned int seed, int first, int index);
+/* The entry played 'steps' from now: how many entries the queue has
+ * behind it, or -1; '*slot' its database slot (dbqueue.h), or -1 for one
+ * queued by name. No I/O, no lock: a hint. */
+int playlist_ahead_ipodui(int steps, int32_t *slot);
 void playlist_sync_append_ipodui(void);   /* p090-shuffle */
 int playlist_insert_dbq_ipodui(struct playlist_info *pl, uint32_t first_k,
                                int count, uint32_t tag);

@@ -36,6 +36,8 @@ key SELECT          # Rating
 wait 500
 key SELECT          # Shuffle
 wait 500
+key SELECT          # Repeat
+wait 500
 key SELECT          # Lyrics
 wait 100
 shot enter
@@ -63,10 +65,16 @@ wait 400
 key SELECT
 wait 400
 key SELECT
+wait 400
+key SELECT
 wait 900
 shot v24_top
+key SELECT          # Info: the next track starts from Normal
+wait 500
 key NEXT
-wait 1500
+wait 2500
+key SELECT
+wait 400
 key SELECT
 wait 400
 key SELECT

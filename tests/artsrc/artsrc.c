@@ -89,6 +89,9 @@ struct bwork
 };
 
 #define ART_PACE() ((void)0)
+#ifndef ROCKBOX_DIR
+#define ROCKBOX_DIR "/.rockbox"
+#endif
 
 /* ---- the volume: every file that exists, and how it decodes ---- */
 struct vfile { const char *path; uint32_t size; bool decodes; };
@@ -102,6 +105,10 @@ static const struct vfile files[] = {
     { "/Movies/V1/poster.jpg",        9200, true  },
     { "/Movies/V2/poster.jpg",        9300, true  },
     { "/Movies/V3/poster.jpg",        9400, true  },
+    { "/.rockbox/posters/0a000005.jpg", 9500, true },
+    { "/.rockbox/posters/0a000006.jpg", 9600, true },
+    { "/.rockbox/posters/0a000008.jpg", 9700, true },
+    { "/.rockbox/posters/0a000009.jpg", 9800, true },
 };
 
 struct track
@@ -136,6 +143,17 @@ static const struct track tracks[] = {
     { "/Movies/V1/v.m4v", "V1", true,  true,  true,  false, 0, 0, 0, 1 },
     { "/Movies/V2/v.m4v", "V2", true,  false, true,  false, 0, 0, 0, 1 },
     { "/Movies/V3/v.m4v", "V3", false, false, true,  false, 0, 0, 0, 1 },
+    /* synced: /.rockbox/posters/<size>.jpg, after a synced cover and covr */
+    { "/iPod_Control/Music/F05/P5.m4v", "P5", false, false, true, false,
+      1, 0, 0, 1 },
+    { "/iPod_Control/Music/F06/P6.m4v", "P6", true, false, true, false,
+      1, 0, 0, 1 },
+    { "/iPod_Control/Music/F07/P7.m4v", "P7", false, false, false, false,
+      1, 0, 0, 1 },
+    { "/iPod_Control/Music/F08/P8.m4v", "P8", false, false, true, false,
+      1, 1, 1, 1 },
+    { "/iPod_Control/Music/F09/P9.m4v", "P9", true, true, true, false,
+      1, 0, 0, 1 },
 #endif
 };
 static const struct track *cur;     /* the track being looked at */
@@ -182,6 +200,8 @@ off_t ffilesize(int fd)
 {
     if (fd >= FD_FILE0 && fd < FD_FILE0 + (int)ARRAYLEN(files))
         return files[fd - FD_FILE0].size;
+    if (fd == FD_TRACK)
+        return 0x0a000000 + (cur->album[1] - '0');
     return -1;
 }
 
@@ -317,7 +337,13 @@ static bool file_decodes(void)
     const char *slash = strrchr(cur->path, '/');
     const struct vfile *f;
 
-    if (cur->vid)
+    if (cur->vid && cur->synced)
+    {
+        snprintf(dir, sizeof(dir), "/.rockbox/posters/0a00000%c.jpg",
+                 cur->album[1]);
+        f = vfind(dir);
+    }
+    else if (cur->vid)
     {
         snprintf(dir, sizeof(dir), "%.*sposter.jpg",
                  (int)(slash - cur->path) + 1, cur->path);
@@ -481,7 +507,9 @@ static void run_unchanged(int aa, const char *name,
     setup(&w);
     ret = source_unchanged(&w, old);
     n = probes - before;
-    want = cur->synced || (old->src_kind == ARTSRC_EMBEDDED && prefer_emb)
+    want = (cur->synced && !(cur->vid && !cur->syn
+                             && old->src_kind == ARTSRC_FILE))
+           || (old->src_kind == ARTSRC_EMBEDDED && prefer_emb)
            ? 0 : one_search();
     printf("unchanged %s aa=%s old=%s ret=%d probes=%lu\n", cur->album,
            aa_name[aa], name, ret, n);
@@ -501,6 +529,9 @@ static void unchanged_all(int aa)
 
     snprintf(cover, sizeof(cover), "%.*s%s", (int)(slash - cur->path) + 1,
              cur->path, cur->vid ? "poster.jpg" : "cover.jpg");
+    if (cur->vid && cur->synced)
+        snprintf(cover, sizeof(cover), "/.rockbox/posters/0a00000%c.jpg",
+                 cur->album[1]);
     f = vfind(cover);
     if (!f)
     {
@@ -510,15 +541,21 @@ static void unchanged_all(int aa)
     }
 
     memset(&old, 0, sizeof(old));
+    old.state = ARTREC_OK;
     old.src_kind = ARTSRC_EMBEDDED;
     run_unchanged(aa, "emb", &old, cur->synced ? !cur->syn
                   : prefer_emb || !found);
+    old.state = ARTREC_NOART;
     old.src_kind = ARTSRC_NONE;
-    run_unchanged(aa, "none", &old, cur->synced ? !cur->syn : !found);
+    /* a synced video without art is always looked at again */
+    run_unchanged(aa, "none", &old, cur->synced ? !cur->syn && !cur->vid
+                                                : !found);
+    old.state = ARTREC_OK;
     old.src_kind = ARTSRC_FILE;
     old.src_hash = artkey_fnv32(cover);
     old.src_size = f ? f->size : 0;
-    run_unchanged(aa, "file", &old, !cur->synced && found);
+    run_unchanged(aa, "file", &old, (!cur->synced || (cur->vid && !cur->syn))
+                                       && found);
     old.src_size += 1;
     run_unchanged(aa, "file-resized", &old, false);
     if (cur->synced)

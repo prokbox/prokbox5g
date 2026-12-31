@@ -113,10 +113,10 @@ PARAMS = {
     'cover_bytes': (182400, 182400, 182400, 'B', 'ours', 'a 300 x 300 cover at the 304 pitch'),
     'job_pp_cyc': (200, 200, 400, 'cycles', 'estimate', 'a record and its doorbell, offload.md section 3'),
     'job_xfers': (40, 26, 40, 'transfers', 'estimate', 'a record on the port, hostproto.md section 8'),
-    # the marquee, 20 steps a second
+    # the marquee, 33 steps a second
     'mq_cpu_share': (0.05, 0.03, 0.08, 'of 30 MHz', 'estimate', 'F2 with its push (phase19 brief section 1A)'),
     'mq_bcm_ms': (0.26, 0.26, 0.26, 'ms', 'sim', 'stepped ANIM PAN, one frame'),
-    'mq_hz': (20.0, 20.0, 20.0, '/s', 'silicon', 'MQ_STEP_TICKS 50 ms'),
+    'mq_hz': (33.3, 33.3, 33.3, '/s', 'silicon', 'MQ_STEP_TICKS 30 ms'),
     # slides (per slide) and glides (per frame)
     'slide_cpu_extra': (1.3e6, 0.9e6, 2.0e6, 'cycles', 'estimate',
                         'capture and swap (429 k) + 6 memcpys of 140.8 KB (jobs.md 12.8, '

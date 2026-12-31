@@ -161,6 +161,9 @@ enum lib_cat {
      * Video rows play through ui_video_play() (screens/video.h), never
      * lib_play()'s audio playlist. */
     LIB_MOVIES, LIB_TVSHOWS, LIB_TVSEASONS, LIB_TVEPISODES,
+    /* as LIB_MOVIES (which leaves them out): videos under 15 minutes */
+    LIB_MUSICVIDEOS,            /* filter.artist = an artist: only theirs */
+    LIB_MVARTISTS,              /* the artists of LIB_MUSICVIDEOS */
 #endif
 };
 #define LIB_ANY (-1)
@@ -238,6 +241,15 @@ int lib_pin_generation(void);
  * Builds the playlist synchronously before playback starts (see
  * library.c for the measured cost). */
 int  lib_play(int view, int idx, bool shuffle);
+/* The queue changes around the song that plays (master index 'idx'),
+ * which plays on: its album in order, all songs in library order, or what
+ * the last lib_play() played. -1: nothing changed (not known, or the song
+ * is not in it). */
+enum lib_around { LIB_AROUND_ALBUM, LIB_AROUND_ALL, LIB_AROUND_ORIGIN };
+int  lib_queue_around(enum lib_around what, int idx);
+/* The cover's key of master entry 'idx', from the tags in RAM (no I/O, no
+ * yield; any thread); 0: no album tag, a video, or no library */
+uint64_t lib_track_art_key(int idx);
 int  lib_shuffle_all(void);              /* all music (not books/podcasts) */
 /* Audiobooks/podcasts: listened fraction 0..1000 from the saved resume
  * position, or -1 if unknown/never played. Book and show rows are
@@ -447,7 +459,10 @@ struct lib_stats {
     uint32_t audio_mib;                  /* sum(bitrate kbps * length ms) / 8 / 2^20 */
     int32_t  gen;                        /* tagcache_ui_generation() it is for */
 };
-bool lib_stats(struct lib_stats *out);   /* false before any precompute */
+bool lib_stats(struct lib_stats *out);  /* false before any precompute */
+/* the songs alone, counted here when no precompute has them yet; 0: not
+ * known. UI thread. */
+int lib_song_count(void);
 /* library.c static: struct { volatile uint32_t seq; struct lib_stats s; } (24 B)
  * libfile.h (L): LIBFILE_CAT_STATS 0x7d, col 0, one struct libfile_stats
  * (16 B); an ADDED section (LIBFILE_VERSION stays 1). */

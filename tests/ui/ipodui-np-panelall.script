@@ -1,0 +1,45 @@
+# Every music album's 300 px cover (panelall.pak): built in the paused
+# maintenance window, after the pool; then the Now Playing row reads it
+# (IPODUI_NP_NO_PANEL=all: only this store may answer).
+#   SIM_BUILD=build/sim-ui scripts/shots.sh tests/ui/ipodui-np-panelall.script
+# env: IPODUI_NP_NO_PANEL=all
+# needs: library
+# needs: np
+# golden: skip
+# timeout: 200
+# logbetween: start p1 art every build key=\w+ slot=0 state=1
+# logbetween: start p1 art every pass albums=\d+ n=\d+ built=\d+ owed=0
+# logbetween: p1 end art panel window key=\S+ from=all res=0
+# logbetween: p1 end panel nowplaying window key=
+# logbetween: p1 end no panel nowplaying (art|plain) key=\w+ deferred=0
+
+wait 1000
+wait_db 30000
+sim_clock 15:04
+clock_format 24
+battery 100
+repeat one
+wheel +5 100        # Shuffle Songs
+wait 500
+key SELECT          # plays
+wait 1500
+key PLAY            # pause
+wait 1000
+expect_paused 500
+backlight_expire
+art_wait 60000
+wait 2000
+pause_age 200       # the window opens at the next poll
+wait 3000
+art_wait 60000
+wait 20000
+ab_mark p1
+key MENU            # wakes the unlit screen (swallowed)
+wait 800
+key MENU            # Now Playing (Shuffle pushed it) -> main menu
+wait 800
+wheel +10 100       # Now Playing
+wait 2500
+shot row
+audio_stop
+quit

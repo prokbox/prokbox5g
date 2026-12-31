@@ -44,7 +44,10 @@
  * isn't in the table: never while gliding. Without the block, every box
  * draws its glyph and nothing is read. */
 
-#define ROWART_THUMBS   16
+#define ROWART_THUMBS   16      /* at least; ROWART_THUMBS_MAX where the RAM
+                                 * is free (ui_rowart_init()): a small
+                                 * library's covers then all stay in RAM */
+#define ROWART_THUMBS_MAX 512
 
 enum ui_rowart_glyph { UI_GLYPH_NOTE, UI_GLYPH_PODCAST, UI_GLYPH_BOOK,
 #ifdef HAVE_BCMFW_VIDEO
@@ -61,6 +64,15 @@ bool ui_rowart_init(void);              /* once, at shell start */
  * might find art), true otherwise. May yield when 'fetch' is set. */
 bool ui_rowart_draw(uint64_t key, enum ui_rowart_glyph glyph, int x, int y,
                     int size, bool fetch);
+
+/* Thumbnails held at most (0: no block). */
+int ui_rowart_capacity(void);
+
+/* At rest: looks 'key' up (and reads its thumbnail) ahead of its row being
+ * drawn, or marks it recently used. Returns false when its art is not
+ * built yet (reading further ahead would only push the visible rows out of
+ * the builder's hints). May yield. */
+bool ui_rowart_prefetch(uint64_t key);
 
 /* At rest, about once a second: true if the art builder committed its
  * index since the last call (artcache_commit_seq(), F9) and some keys it

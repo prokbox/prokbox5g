@@ -108,6 +108,9 @@
 #include "ipodui/libfile.h"
 #include "ipodui/library.h"
 #include "ipodui/dbgen.h"
+#include "ipodui/itdbname.h"
+#include "ipodui/screens/screens.h"  /* ui_pl_changed() */
+#include "ipodui/recpath.h"
 #include "ipodui/crcfast.h"
 #include "chaincheck.h"
 #include "ipodui/dbjournal.h"
@@ -1812,6 +1815,38 @@ static void tc_boost_hold(bool on, const char *why)
     ui_log("db", "boost %s why=%s depth=%d", on ? "on" : "off", why,
            tc_boost_depth);
 #endif
+}
+
+static volatile int tc_way_wanted;
+
+void tagcache_ui_give_way(bool on)
+{
+    tc_way_wanted += on ? 1 : -1;
+}
+
+/* The walk only, where it holds nothing that others wait for (a folder is
+ * open); never the commit. Bounded: a start that hangs, or that waits for
+ * the library, can't stop the library for good. */
+#define TC_WAY_MAX  (5*HZ)
+static long tc_way_ticks;       /* this walk's, for its log line */
+static void tc_give_way(void)
+{
+    static bool spent;
+    long t0 = current_tick;
+
+    if (!tc_way_wanted && !audio_starting())
+    {
+        spent = false;
+        return;
+    }
+    while (!spent && (tc_way_wanted || audio_starting())
+           && !ui_commit_cancel && !tagcache_usb_quiescing)
+    {
+        sleep(HZ/20);
+        if (TIME_AFTER(current_tick, t0 + TC_WAY_MAX))
+            spent = true;       /* until nobody waits */
+    }
+    tc_way_ticks += current_tick - t0;
 }
 
 void tagcache_dedicated_build(bool on)
@@ -3828,6 +3863,34 @@ bool tagcache_ui_resumes(const struct mp3entry *id3)
  * idea, as it uses lots of stack and is called from a recursive function
  * (check_dir).
  */
+#ifdef UI_COMMIT
+/* A synced file listed by its file name ("ABCD": no title in its tags)
+ * whose title iTunes' song database has: read again, once (the title it
+ * gets then is no file name any more). */
+static int ui_title_fd = -1;            /* the scan's title tag file */
+static bool NO_INLINE ui_title_owed(const char *path,
+                                    const struct index_entry *idx,
+                                    char *buf, size_t size)
+{
+    struct tagfile_entry fe;
+    long seek = idx->tag_seek[tag_title];
+    long n;
+
+    if (ui_title_fd < 0 || seek <= 0
+        || lseek(ui_title_fd, seek, SEEK_SET) != (off_t)seek
+        || read_tagfile_entry(ui_build, ui_title_fd, &fe) != sizeof(fe)
+        || fe.tag_length <= 1)
+        return false;
+    n = MIN(fe.tag_length, (long)size - 1);
+    if (read(ui_title_fd, buf, n) != n)
+        return false;
+    buf[n] = '\0';
+    return itdb_name_is_file(path, buf)
+           && itdb_song_title(path, buf, size)
+           && !itdb_name_is_file(path, buf);
+}
+#endif
+
 static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 {
     #define ADD_TAG(entry, tag, data) \
@@ -3980,11 +4043,23 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
 #endif
             /* No changes to file. */
 #ifdef UI_COMMIT
+            if (ui_title_owed(path, &idx, ui_title, sizeof(ui_title)))
+            {
+                if (ui_probe)
+                {
+                    ui_probe_found = true;
+                    return;
+                }
+                goto changed;
+            }
             ui_probe_hits++;
 #endif
             return ;
         }
 
+#ifdef UI_COMMIT
+    changed:
+#endif
         /* Metadata might have been changed. Delete the entry. */
         logf("Re-adding: %s", path);
         DB_LOG("info", "re-adding");
@@ -7424,7 +7499,7 @@ commit_error:
     return rc;
 }
 
-#if defined(HAVE_IPOD_UI_DEVMODE) && !defined(PLUGIN) && !defined(__PCTOOL__)
+#if defined(HAVE_IPOD_UI) && !defined(PLUGIN) && !defined(__PCTOOL__)
 /* ProkBox Fit-1 M0: the device timings that calibrate the simulator's
  * x200-400 factor (docs/hardware.md, "Tagcache commit buffer"). Every
  * later commit() and tagcache_build() call goes through these. */
@@ -8338,9 +8413,38 @@ void tagcache_context_release_passive(struct tagcache_context *ctx)
 }
 #endif
 
+#ifdef UI_COMMIT
+/* Stars for iTunes (itdbname.h): the last few songs rated, for this
+ * library's thread to write at its next pass; more, or a file that is not
+ * there: all of them, at the next stop (ui_rate_due; at boot and after USB
+ * too). */
+static struct { int32_t token, row, stars; } ui_rate_q[4];
+static volatile uint8_t ui_rate_n;
+static volatile bool ui_rate_due = true;
+
+static int32_t ui_bind_token(const struct tagcache_context *ctx);
+static void ui_rate_note(long row, long value)
+{
+    int level = disable_irq_save();
+    if (ui_rate_n < ARRAYLEN(ui_rate_q))
+    {
+        ui_rate_q[ui_rate_n].token = ui_bind_token(ui_active);
+        ui_rate_q[ui_rate_n].row = row;
+        ui_rate_q[ui_rate_n++].stars = value / 2;
+    }
+    else
+        ui_rate_due = true;
+    restore_irq(level);
+}
+#endif
+
 void tagcache_update_numeric(int idx_id, int tag, long data)
 {
     queue_command(CMD_UPDATE_NUMERIC, idx_id, tag, data);
+#ifdef UI_COMMIT
+    if (tag == tag_rating)
+        ui_rate_note(idx_id, data);
+#endif
 #ifdef UI_COMMIT
     ui_stats_gen++;
     ui_stats_tick = current_tick;
@@ -8348,7 +8452,7 @@ void tagcache_update_numeric(int idx_id, int tag, long data)
 #ifdef TC_QUIET_WAIT
     /* P19 19-1a: a drain the poll would have started now (the disk
      * awake, or the queue half full); else the next storage-idle notice */
-    if (tc_quiet_blocked && ui_drain_wanted())
+    if (tc_quiet_blocked && (ui_drain_wanted() || ui_rate_n))
         tagcache_quiet_kick();
 #endif
 }
@@ -10645,6 +10749,10 @@ static bool check_file_refs_walk(bool auto_update)
 #ifdef UI_TIMING
     long ui_start = current_tick;
 #endif
+#ifdef UI_COMMIT
+    /* the recorder's files leave a library that listed them (check_dir()) */
+    const bool rec_kept = file_exists(REC_BASE_DIR "/database.unignore");
+#endif
 
     while (!STOP_REQUESTED())
     {
@@ -10694,6 +10802,10 @@ static bool check_file_refs_walk(bool auto_update)
         }
 
         int idx_id = tfe.idx_id; /* dircache reference clobbers *tfe */
+#ifdef UI_COMMIT
+        if (!rec_kept && rec_path_in(buf, REC_BASE_DIR))
+            goto gone;
+#endif
 #ifdef HAVE_DIRCACHE
         struct index_entry *idx = &tcramcache.hdr->indices[idx_id];
         unsigned int searchflag;
@@ -10736,6 +10848,9 @@ static bool check_file_refs_walk(bool auto_update)
 #endif
 #endif /* HAVE_DIRCACHE */
         {
+#ifdef UI_COMMIT
+        gone:
+#endif
             logf("Entry no longer valid.");
             logf("-> %s / %" PRId32, buf, tfe.tag_length);
 #ifdef UI_COMMIT
@@ -11146,6 +11261,11 @@ static bool check_dir(const char *dirname, int add_files)
     /* check for a database.ignore and database.unignore */
     int ignore, unignore;
     check_ignore(dirname, &ignore, &unignore);
+#ifdef UI_COMMIT
+    /* the recorder's folder: Files has it, the library doesn't */
+    if (!unignore && rec_path_in(dirname, REC_BASE_DIR))
+        add_files = false;
+#endif
     ST_MARK(ST_IGNORE);
 #ifdef SCAN_TRACE
     st_dirs++;
@@ -11223,6 +11343,9 @@ static bool check_dir(const char *dirname, int add_files)
          * first build of 50k tracks, the boot screen frozen past its
          * hold. */
         do_timed_yield();
+#ifndef __PCTOOL__
+        tc_give_way();
+#endif
 #endif
 #if defined(SIMULATOR) && defined(HAVE_IPOD_UI)
         {
@@ -11404,6 +11527,12 @@ static void do_tagcache_scan(const char *path[])
     }
 
     filenametag_fd = open_tag_fd(TC_CTX_ARG(ui_build) &header, tag_filename, false);
+#ifdef UI_COMMIT
+    {
+        struct tagcache_header th;
+        ui_title_fd = open_tag_fd(TC_CTX_ARG(ui_build) &th, tag_title, false);
+    }
+#endif
 #ifdef UI_COMMIT
     /* scan speed (1019): lookups by a table of the names, built in one
      * pass (a miss walked the whole file), and one master fd for the
@@ -11591,6 +11720,11 @@ static void do_tagcache_scan(const char *path[])
            ui_scan_lookups, ui_scan_reads, ui_master_opens - ui_opens0,
            ui_scan.handle > 0 ? "" : " (no table)");
 #endif
+#ifdef UI_COMMIT
+    if (ui_title_fd >= 0)
+        close(ui_title_fd);
+    ui_title_fd = -1;
+#endif
 
     if (filenametag_fd >= 0)
     {
@@ -11767,6 +11901,9 @@ again:
     ui_log("db", "walk ms=%ld ent=%ld probe=%d",
            (current_tick - walk_t0) * (1000 / HZ),
            (long)ui_walk_dg.entries, (int)ui_probe);
+    if (tc_way_ticks)
+        ui_log("db", "walk gave way ms=%ld", tc_way_ticks * (1000 / HZ));
+    tc_way_ticks = 0;
     ui_probe = false;
     ui_scan_pending = ui_commit_cancel || tagcache_usb_quiescing;
     if (from_nothing && !ui_scan_pending && !ui_sleep_cut)
@@ -11809,7 +11946,7 @@ again:
 }
 #endif /* __PCTOOL__ */
 
-#if defined(HAVE_IPOD_UI_DEVMODE) && !defined(PLUGIN) && !defined(__PCTOOL__)
+#if defined(HAVE_IPOD_UI) && !defined(PLUGIN) && !defined(__PCTOOL__)
 /* M0: the scan, with the commit it ends in (logged on its own above) */
 static void tagcache_build_timed(void)
 {
@@ -13018,6 +13155,138 @@ void tagcache_quiet_kick(void)
 }
 #endif
 
+#ifdef UI_COMMIT
+/* Ratings, both ways with iTunes (itdbname.h) */
+static struct { int row; int h; } ui_rate;
+
+static bool ui_rate_ready(void)
+{
+    return ui_rate_due && audio_status() == 0 && !tagcache_usb_quiescing
+        && !ui_shutdown_intent && !ui_sleep_cut && ui_boot_stats_replayed
+        && ui_build == ui_active && ui_active->stat.ready
+        && ui_active->stat.ramcache && ui_active->ram.hdr
+        && !ui_active->stat.commit_step && !ui_scan_pending
+        && !ui_commit_pending && !ui_import_pending && !ui_rebuild_again;
+}
+
+static bool ui_rate_go(void)
+{
+    return !tagcache_usb_quiescing && !ui_shutdown_intent && !ui_play_req;
+}
+
+static void *ui_rate_alloc(size_t len)
+{
+    ui_rate.h = core_alloc_ex(len, &buflib_ops_locked);
+    return ui_rate.h > 0 ? core_get_data(ui_rate.h) : NULL;
+}
+
+static long ui_rate_value(int row)
+{
+    const struct index_entry *e = &ui_active->ram.hdr->indices[row];
+    return e->flag & FLAG_DELETED ? 0 : e->tag_seek[tag_rating];
+}
+
+static int ui_rate_next(struct itdb_rated *r)
+{
+    char path[MAX_PATH];
+
+    while (ui_rate.row < ui_active->master.tch.entry_count)
+    {
+        int row = ui_rate.row++;
+        if (ui_rate_value(row) < 2)
+            continue;
+        if (!ui_entry_filename(ui_active, row, path, sizeof(path)))
+            return -1;
+        if (!itdb_rate_key(path, r))
+            continue;                   /* a song iTunes doesn't know */
+        r->stars = MIN(ui_rate_value(row) / 2, 5);
+        return 1;
+    }
+    return 0;
+}
+
+static long ui_rate_row(const char *path)
+{
+    long row = find_index(ui_active, path);
+    return row >= 0 && !(ui_active->ram.hdr->indices[row].flag & FLAG_DELETED)
+           ? row : -1;
+}
+
+static bool ui_rate_has(const char *path)
+{
+    return ui_rate_row(path) >= 0;
+}
+
+static bool ui_rate_set(const char *path, int stars)
+{
+    unsigned char tag = tag_rating;
+    long value = stars * 2;
+    return ui_stats_enqueue(ui_active, ui_rate_row(path), 1, &tag, &value);
+}
+
+static void ui_rate_run(void)
+{
+    struct itdb_rate_ops o = { .dir = ROCKBOX_DIR "/itpl",
+        .alloc = ui_rate_alloc, .go = ui_rate_go, .next = ui_rate_next,
+        .has = ui_rate_has, .set = ui_rate_set };
+    long t0 = current_tick;
+    int rc;
+
+    if (!ui_rate_ready())
+        return;
+    ui_rate_due = false;
+    ui_rate.row = ui_rate.h = 0;
+    o.lib = ui_active->master.tch.entry_count;
+    for (int i = 0; i < (int)o.lib; i++)
+    {
+        long v = ui_rate_value(i);
+        if (v >= 2)
+        {
+            o.rated++;
+            o.sum = (o.sum ^ (i * 16 + v)) * 16777619u;
+        }
+        o.alive = o.alive || v > 0
+            || ui_active->ram.hdr->indices[i].tag_seek[tag_playcount] > 0;
+    }
+    rc = itdb_ratings(&o);
+    if (ui_rate.h > 0)
+    {
+        core_free(ui_rate.h);
+        audio_buffer_regrow();
+    }
+    if (rc == ITDB_PL_SAME)
+        return;
+    ui_rate_due = o.in > 0 || ui_play_req;  /* seen to have landed */
+    ui_log("db", "ratings rc=%d in=%d out=%d n=%lu ms=%ld", rc, o.in, o.out,
+           (unsigned long)o.rated, (current_tick - t0) * (1000 / HZ));
+}
+
+/* The songs rated since the last pass */
+static void ui_rate_poll(void)
+{
+    char path[MAX_PATH];
+    struct itdb_rated key;
+
+    while (ui_rate_n && !tagcache_usb_quiescing)
+    {
+        int level = disable_irq_save();
+        int32_t token = ui_rate_q[0].token, row = ui_rate_q[0].row;
+        int stars = ui_rate_q[0].stars;
+        ui_rate_n--;
+        memmove(ui_rate_q, ui_rate_q + 1, ui_rate_n * sizeof(ui_rate_q[0]));
+        restore_irq(level);
+        if (token != ui_bind_token(ui_active)
+            || !ui_entry_filename(ui_active, row, path, sizeof(path)))
+            ui_rate_due = true;
+        else if (itdb_rate_key(path, &key) && !itdb_rate_one(path, stars))
+        {
+            ui_rate_due = true;
+            ui_log("db", "rating owed");
+        }
+    }
+}
+#endif
+
 #ifdef TC_QUIET_WAIT
 /* P19 19-1a: work the 1 s pass would find or start. Each of these keeps
  * the old poll while it is set; becoming set from outside this thread
@@ -13039,6 +13308,7 @@ static bool tc_quiet_owed(bool check_done)
         || ui_drain_force || ui_drain_sleep || ui_stats_recovering
         || (ui_pathq && ui_pathq->state == 2)
         || dbq_prepare_wait() || ui_drain_wanted()
+        || ui_rate_n || ui_rate_ready()
         || maint_active() || maint_window_open()
         || (maint_wanted() && audio_status() != AUDIO_STATUS_PLAY);
 }
@@ -13077,6 +13347,44 @@ static long tc_quiet_wait(bool check_done)
     return qw_tc_wait(poll, current_tick, d, HZ);
 }
 #endif /* TC_QUIET_WAIT */
+
+#if defined(HAVE_IPOD_UI) && defined(UI_COMMIT)
+/* The playlists iTunes synced, as files (itdbname.h): at boot and after USB,
+ * two directory reads when there was no sync since. */
+static int ui_itpl_h;
+
+static void *ui_itpl_alloc(size_t len)
+{
+    ui_itpl_h = core_alloc_ex(len, &buflib_ops_locked);
+    return ui_itpl_h > 0 ? core_get_data(ui_itpl_h) : NULL;
+}
+
+static bool ui_itpl_go(void)
+{
+    return !tagcache_usb_quiescing && !ui_shutdown_intent;
+}
+
+static void ui_itpl_run(void)
+{
+    long t0 = current_tick;
+    int n;
+
+    if (!ui_itpl_go())
+        return;
+    ui_itpl_h = 0;
+    n = itdb_playlists(ROCKBOX_DIR "/itpl", ui_itpl_alloc, ui_itpl_go);
+    if (ui_itpl_h > 0)
+    {
+        core_free(ui_itpl_h);
+        audio_buffer_regrow();
+    }
+    if (n == ITDB_PL_SAME)
+        return;
+    ui_pl_changed();
+    ui_log("db", "synced playlists n=%d ms=%ld", n,
+           (current_tick - t0) * (1000 / HZ));
+}
+#endif
 
 static void tagcache_thread(void)
 {
@@ -13215,6 +13523,9 @@ static void tagcache_thread(void)
         if (ph > 0)
             ui_pathq = memset(core_get_data(ph), 0, sizeof(*ui_pathq));
     }
+#endif
+#if defined(HAVE_IPOD_UI) && defined(UI_COMMIT)
+    ui_itpl_run();
 #endif
     while (1)
     {
@@ -13358,6 +13669,7 @@ static void tagcache_thread(void)
             ui_pathq_run();
             if (ui_drain_wanted())
                 command_queue_sync_callback();
+            ui_rate_poll();
         }
 #endif
         switch (ev.id)
@@ -13688,7 +14000,10 @@ static void tagcache_thread(void)
 #ifdef UI_COMMIT
                     ui_boot_state = 2;  /* nothing to hold the boot for */
                     if (check_done)
+                    {
                         ui_export_idle();
+                        ui_rate_run();
+                    }
 #endif
                     break ;
                 }
@@ -13910,6 +14225,10 @@ static void tagcache_thread(void)
                 tagcache_usb_quiescing = false;
 #ifdef UI_COMMIT
                 ui_boot_stamp_usb_exit();   /* #89 M1: the exit, not entry */
+#ifdef HAVE_IPOD_UI
+                ui_itpl_run();
+                ui_rate_due = true;
+#endif
 #endif
 #ifdef HAVE_IPOD_UI
                 /* A first build interrupted by USB has no usable database.
@@ -14541,6 +14860,22 @@ void tagcache_usb_finish(void)
 #endif /* !__PCTOOL__ */
 
 
+#ifdef UI_COMMIT
+/* metadata.h metadata_lookup: from the synced song database */
+static bool ui_metadata_lookup(const char *path, int what, char *buf,
+                               size_t size)
+{
+    static const unsigned char id[] = {
+        [METADATA_LOOKUP_TITLE] = ITDB_TITLE,
+        [METADATA_LOOKUP_ARTIST] = ITDB_ARTIST,
+        [METADATA_LOOKUP_ALBUM] = ITDB_ALBUM,
+        [METADATA_LOOKUP_ALBUMARTIST] = ITDB_ALBUMARTIST,
+    };
+
+    return itdb_song_text(path, (enum itdb_text)id[what], buf, size);
+}
+#endif
+
 void tagcache_init(void)
 {
     memset(&tc_stat, 0, sizeof(struct tagcache_stat));
@@ -14557,6 +14892,7 @@ void tagcache_init(void)
     mutex_init(&command_queue_mutex);
 #ifdef UI_COMMIT
     mutex_init(&ui_stamp_mtx);      /* npfix review L4 */
+    metadata_lookup = ui_metadata_lookup;
 #endif
     queue_init(&tagcache_queue, true);
 #ifdef UI_COMMIT

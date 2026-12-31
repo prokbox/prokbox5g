@@ -66,11 +66,13 @@
  *   shuf: no file name e=<entry> */
 
 #include <string.h>
+#include "string-extra.h"
 #include "config.h"
 #include "system.h"
 #include "kernel.h"
 #include "button.h"              /* button_boost_release() (#272) */
 #include "file.h"
+#include "misc.h"                   /* read_line() */
 #include "audio.h"
 #include "playback.h"               /* audio_unplayable_end() (#281) */
 #include "playlist.h"
@@ -334,6 +336,39 @@ static int left_ahead(void)
     return playlist_amount() - playlist_get_display_index();
 }
 
+/* What the source queued, newest last, for the covers read ahead (the
+ * playlist has only file names). Good for a queue of exactly 'amount'
+ * entries: another insert or delete leaves the older ones unknown. */
+#define QD_N 128
+static struct {
+    int32_t e[QD_N];
+    uint32_t n;                 /* entries noted */
+    int amount, gen;
+} qd;
+
+/* 'e' was just added at the queue's end */
+static void qd_note(uint32_t e)
+{
+    int amount = playlist_amount(), gen = tagcache_ui_generation();
+
+    if (qd.amount != amount - 1 || qd.gen != gen)
+        qd.n = 0;
+    qd.e[qd.n++ % QD_N] = (int32_t)e;
+    qd.amount = amount;
+    qd.gen = gen;
+}
+
+int lib_shuffle_entry(int after)
+{
+    if (after < 0 || (uint32_t)after >= qd.n || after >= QD_N
+        || rec.source == LIB_SHUF_SRC_NONE || boot_check
+        || playlist_get_current()->created_tick != src_tick
+        || qd.amount != playlist_amount()
+        || qd.gen != tagcache_ui_generation())
+        return -1;
+    return qd.e[(qd.n - 1 - (uint32_t)after) % QD_N];
+}
+
 /* A refill adds up to LIB_SHUF_WINDOW entries at the end of the
  * playlist, trims the history, syncs the control file, then writes the
  * record. npfix: from the UI pass (lib_shuffle_idle()) it runs in chunks
@@ -419,6 +454,8 @@ static int refill_finish(void)
         del = playlist_delete_range_ipodui(NULL, 0, MIN(del, LIB_SHUF_WINDOW));
     else
         del = 0;
+    if (del > 0 && qd.amount == playlist_amount() + del)
+        qd.amount -= del;       /* the oldest went: the rest as noted */
 
     /* control file synced before the record. p090: a refill only appends
      * at the end (the trim is before the current entry), so the audio
@@ -496,6 +533,7 @@ static int refill_step(int max)
             break;
         }
         lib_shuf_count_queued(&rec);    /* Now Playing's "n of M" */
+        qd_note((uint32_t)e);
         n++;
         ses.added++;
     }
@@ -601,7 +639,17 @@ bool lib_shuffle_active(void)
 {
     if (rec.source == LIB_SHUF_SRC_NONE)
         return false;
-    return boot_check || playlist_get_current()->created_tick == src_tick;
+    /* a resumed record not checked yet: only for the queue the boot
+     * resumed, and with a length it can have (boot_resume_check()). An
+     * album or a playlist started first is an ordinary queue */
+    if (boot_check)
+    {
+        uint32_t q = (uint32_t)playlist_amount();
+
+        return playlist_resumed_ipodui() && q >= rec.queued
+               && q <= rec.queued + LIB_SHUF_WINDOW;
+    }
+    return playlist_get_current()->created_tick == src_tick;
 }
 
 int lib_shuffle_lap_pos(int after)
@@ -677,6 +725,8 @@ static bool source_init(enum np_shuffle mode, uint32_t first,
     }
     rec.stamp = now;
     rec.mode = (uint8_t)mode;
+    lib_song_count();           /* the counter's total: now, the library is
+                                 * in RAM */
     src_gen = tagcache_ui_generation();
     boot_check = false;
     return true;
@@ -723,6 +773,7 @@ int lib_shuffle_start(enum np_shuffle mode, uint32_t first)
     src_tick = playlist_get_current()->created_tick;
     rec.flags &= ~LIB_SHUF_F_BOOK;  /* a library source is not a book */
     rec.flags &= ~LIB_SHUF_F_LAP;   /* a new run: its count starts at 0 */
+    rec.flags &= ~LIB_SHUF_F_QUEUE;
     memset(&rec.count, 0, sizeof(rec.count));
     upgraded = false;
     /* p090-shuffle (shuffle.md "Instant start"): the first batch only,
@@ -825,6 +876,23 @@ void sim_shuf_refill_force(void)
 }
 #endif
 
+/* Another queue plays: the library source is over, on disk too. Left
+ * there, the next boot would take that queue for the shuffle's (count the
+ * library in it, and queue library songs behind it). UI thread. */
+static void source_end(void)
+{
+    if (rec.source == LIB_SHUF_SRC_NONE || lib_shuffle_active()
+        || (playlist_resumed_ipodui() && !boot_check)
+        || !audio_status() || playlist_amount() <= 0)
+        return;
+    rec.source = LIB_SHUF_SRC_NONE;
+    rec.flags &= ~(LIB_SHUF_F_QUEUE | LIB_SHUF_F_ALL | LIB_SHUF_F_LAP);
+    rec.queued = (uint32_t)playlist_amount();
+    boot_check = upgraded = false;
+    rec_write();
+    UPDATE_TRACE("shuf: source %s", "over");
+}
+
 int lib_shuffle_idle(void)
 {
     int left;
@@ -891,6 +959,7 @@ int lib_shuffle_idle(void)
                ses.ms, ses.max_ms, ses.chunks, rc, (int)ses.disk);
         return TIMEOUT_BLOCK;
     }
+    source_end();
     if (!want_refill || !lib_shuffle_active())
         return TIMEOUT_BLOCK;
     /* #281: a stopped queue, or one playback is ending because nothing
@@ -953,6 +1022,7 @@ void lib_shuffle_note_book(bool book)
     ses.on = false;             /* lib_play() replaced the queue (review
                                  * L2: a book or not) */
     f = book ? rec.flags | LIB_SHUF_F_BOOK : rec.flags & ~LIB_SHUF_F_BOOK;
+    f &= ~LIB_SHUF_F_QUEUE;
     if (f == rec.flags && (!book || (rec.source == LIB_SHUF_SRC_NONE
                                      && rec.queued == q)))
         return;                 /* unchanged: no write */
@@ -1032,6 +1102,248 @@ static int ordinary_set_mode(enum np_shuffle mode)
     return 0;
 }
 
+/* The queue is the one lib_queue_around() built (its F_* flags hold)?
+ * After a boot: a queue of exactly 'queued' entries, as for a book. */
+static unsigned long around_tick;
+static bool around_known;
+
+static bool around(uint8_t flag)
+{
+    rec_load();
+    if (!(rec.flags & flag) || rec.source != LIB_SHUF_SRC_NONE
+        || playlist_amount() <= 0)
+        return false;
+    if (!around_known)
+    {
+        if (rec.queued != (uint32_t)playlist_amount())
+            return false;
+        around_tick = playlist_get_current()->created_tick;
+        around_known = true;
+    }
+    return playlist_get_current()->created_tick == around_tick;
+}
+
+static void around_set(uint8_t flags, enum np_shuffle mode)
+{
+    rec.source = LIB_SHUF_SRC_NONE;
+    rec.flags = (rec.flags & ~(LIB_SHUF_F_QUEUE | LIB_SHUF_F_BOOK
+                               | LIB_SHUF_F_LAP)) | flags;
+    rec.mode = (uint8_t)mode;
+    rec.queued = (uint32_t)playlist_amount();
+    around_tick = playlist_get_current()->created_tick;
+    around_known = true;
+    global_settings.playlist_shuffle = false;
+    rec_write();
+}
+
+/* Master index of the song that plays, or SHUF_NONE */
+static uint32_t playing_entry(void)
+{
+    struct mp3entry *id3 = audio_status() ? audio_current_track() : NULL;
+
+    return id3 && id3->tagcache_idx > 0 ? (uint32_t)(id3->tagcache_idx - 1)
+                                        : SHUF_NONE;
+}
+
+/* The shuffle Repeat Album interrupts, to go on with afterwards: a library
+ * source's record and its queue's file names from KEEP_BACK songs back on
+ * (a file: it is still there after a restart), or an ordinary queue's
+ * seed and place (its songs are lib_play()'s, LIB_AROUND_ORIGIN) */
+#define KEEP_PATH   ROCKBOX_DIR "/ipodui/shufkeep.dat"
+#define KEEP_MAGIC  0x4B465331          /* "KFS1" */
+#define KEEP_BACK   10
+struct keep_head {
+    uint32_t magic;
+    int32_t n, cur;             /* names, and which of them was playing */
+    struct lib_shuffle_rec rec;
+};
+static struct {
+    unsigned int seed;
+    int first, index;
+    uint32_t cur;               /* master index of the song that played */
+    bool ok;
+    bool covers;                /* qd is the kept library queue's */
+} kept;
+
+/* Slot of queue entry 'index' as a master index, or SHUF_NONE */
+static uint32_t entry_at(int index)
+{
+    int32_t slot = -1;
+    int cur = playlist_get_current()->index, n = playlist_amount();
+
+    if (n <= 0 || playlist_ahead_ipodui((index - cur + n) % n, &slot) < 0
+        || slot < 0)
+        return SHUF_NONE;
+    return (uint32_t)dbq_master((uint32_t)slot);
+}
+
+/* Before the album replaces the queue */
+static void keep_put(uint32_t cur)
+{
+    const struct playlist_info *pl = playlist_get_current();
+    struct playlist_track_info info;
+    struct keep_head h;
+    int fd, i, from, n = playlist_amount();
+    bool ok = true;
+
+    kept.ok = kept.covers = false;
+    remove(KEEP_PATH);
+    if (!lib_shuffle_active())
+    {
+        kept.seed = (unsigned int)pl->seed;
+        kept.first = pl->first_index;
+        kept.index = pl->index;
+        kept.cur = cur;
+        kept.ok = kept.seed != 0;
+        return;
+    }
+    if (boot_check)
+        boot_resume_check();
+    if (boot_check || rec.source == LIB_SHUF_SRC_NONE)
+        return;
+    from = MAX(pl->index - KEEP_BACK, 0);
+    h.magic = 0;                        /* good once all is written */
+    h.n = n - from;
+    h.cur = pl->index - from;
+    h.rec = rec;
+    lib_shuf_rec_seal(&h.rec);
+    fd = open(KEEP_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return;
+    ok = write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h);
+    for (i = from; ok && i < n; i++)
+        ok = playlist_get_track_info(NULL, i, &info) >= 0
+             && fdprintf(fd, "%s\n", info.filename) > 0;
+    if (ok)
+    {
+        h.magic = KEEP_MAGIC;
+        lseek(fd, 0, SEEK_SET);
+        ok = write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h);
+    }
+    if (close(fd) < 0 || !ok)
+        remove(KEEP_PATH);
+    else
+        kept.covers = lib_shuffle_entry(0) >= 0;
+    UPDATE_TRACE("shuf: kept n=%d cur=%d ok=%d", (int)h.n, (int)h.cur, ok);
+}
+
+/* The library shuffle keep_put() wrote goes on where it was, the song
+ * that plays in the place of the one that was playing then: 0, or -1
+ * (nothing changed: no file, or the library is another one) */
+static int keep_get(enum np_shuffle mode)
+{
+    struct keep_head h;
+    struct lib_shuf_stamp now;
+    struct lib_tracks lt;
+    char line[MAX_PATH], path[MAX_PATH];
+    int fd, i, rc = -1;
+    bool same;
+
+    fd = open(KEEP_PATH, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    if (read(fd, &h, sizeof(h)) != (ssize_t)sizeof(h)
+        || h.magic != KEEP_MAGIC || h.n <= 0 || h.cur < 0 || h.cur >= h.n
+        || h.rec.mode != mode)
+        goto out;
+    lt.fd = -1;
+    lt.vh = -1;
+    if (h.rec.source == LIB_SHUF_SRC_ALBUMS && lib_tracks_open(&lt) < 0)
+        lt.rows_sum = 0;
+    same = stamp_now(&now, h.rec.source == LIB_SHUF_SRC_ALBUMS
+                           ? lt.rows_sum : 0)
+           && lib_shuf_rec_check(&h.rec, sizeof(h.rec), &now,
+                                 h.rec.queued) == LIB_SHUF_RESUME;
+    lib_tracks_close(&lt);
+    if (!same)
+        goto out;
+    strlcpy(path, audio_current_track()->path, sizeof(path));
+    if (playlist_create(NULL, NULL) < 0)
+        goto out;
+    for (i = 0; i < h.n; i++)
+    {
+        if (read_line(fd, line, sizeof(line)) <= 0
+            || playlist_insert_track(NULL, i == h.cur ? path : line,
+                                     PLAYLIST_INSERT_LAST, false, false) < 0)
+            break;
+    }
+    if (i <= h.cur)
+        goto out;               /* the caller builds another queue */
+    rec = h.rec;
+    if (i < h.n)                /* cut short: the rest is not counted */
+        lib_shuf_count_unqueue(&rec, (uint32_t)(h.n - i));
+    rec.flags &= ~(LIB_SHUF_F_BOOK | LIB_SHUF_F_QUEUE);
+    rec.queued = (uint32_t)playlist_amount();
+    src_tick = playlist_get_current()->created_tick;
+    src_gen = tagcache_ui_generation();
+    boot_check = upgraded = false;
+    ses.on = false;
+    if (kept.covers && i == h.n)
+        qd.amount = playlist_amount();
+    else
+        qd.n = 0;
+    global_settings.playlist_shuffle = true;
+    playlist_keep_ipodui(h.cur);
+    start_fill = false;
+    want_refill = true;
+    rec_write();
+    np_pb_ab_wake();
+    rc = 0;
+out:
+    close(fd);
+    UPDATE_TRACE("shuf: goes on rc=%d n=%d cur=%d", rc, (int)h.n, (int)h.cur);
+    return rc;
+}
+
+/* A library source from here on, the song that plays its first */
+static int source_around(enum np_shuffle mode)
+{
+    struct lib_shuffle_rec keep = rec;
+    struct lib_tracks lt;
+    const char *why = "song";
+    uint32_t cur = playing_entry();
+    char path[MAX_PATH];
+
+    lt.fd = -1;
+    lt.vh = -1;
+    if (cur == SHUF_NONE)
+        return -1;
+    strlcpy(path, audio_current_track()->path, sizeof(path));
+    if (!source_init(mode, cur, &lt, &why))
+    {
+        lib_tracks_close(&lt);
+        rec = keep;
+        UPDATE_TRACE("shuf: around fail %s", why);
+        return -1;
+    }
+    lib_tracks_close(&lt);
+    if (rec.source == LIB_SHUF_SRC_SONGS)
+        (void)shuf_songs_next(&rec.it.s, false);    /* playing now */
+    if (playlist_create(NULL, NULL) < 0
+        || playlist_insert_track(NULL, path, PLAYLIST_INSERT_LAST,
+                                 false, false) < 0)
+    {
+        rec.source = LIB_SHUF_SRC_NONE;
+        return -1;
+    }
+    src_tick = playlist_get_current()->created_tick;
+    qd.n = 0;
+    qd_note(cur);
+    rec.flags &= ~(LIB_SHUF_F_BOOK | LIB_SHUF_F_LAP | LIB_SHUF_F_QUEUE);
+    memset(&rec.count, 0, sizeof(rec.count));
+    lib_shuf_count_queued(&rec);
+    upgraded = false;
+    global_settings.playlist_shuffle = true;
+    refill(LIB_SHUF_FIRST);
+    playlist_keep_ipodui(0);
+    start_fill = true;              /* the backfill, as after a start */
+    shuf_start_tick = current_tick;
+    start_track = true;             /* the song playing is the sound */
+    want_refill = true;
+    np_pb_ab_wake();
+    return 0;
+}
+
 static int mode_done(enum np_shuffle mode)
 {
     (void)mode;                 /* trace only */
@@ -1057,6 +1369,9 @@ int lib_shuffle_set_mode(enum np_shuffle mode)
             ;
     if (lib_shuffle_active() && boot_check)
         boot_resume_check();
+    if (mode != NP_SHUFFLE_OFF && around(LIB_SHUF_F_ALL)
+        && source_around(mode) == 0)
+        return mode_done(mode);     /* the library again, not its list */
     if (!lib_shuffle_active())
     {
         if (ordinary_set_mode(mode) < 0)
@@ -1070,7 +1385,18 @@ int lib_shuffle_set_mode(enum np_shuffle mode)
 
     if (mode == NP_SHUFFLE_OFF)
     {
-        /* the window stays, in play order; the library source ends */
+        /* all songs in library order from the one that plays: the
+         * window alone would end after its 50 entries, and count them */
+        uint32_t cur = playing_entry();
+
+        if (cur != SHUF_NONE
+            && lib_queue_around(LIB_AROUND_ALL, (int)cur) == 0)
+        {
+            around_set(LIB_SHUF_F_ALL, NP_SHUFFLE_OFF);
+            return mode_done(mode);
+        }
+        /* no list (the library is being rebuilt): the window stays, in
+         * play order; the library source ends */
         rec.source = LIB_SHUF_SRC_NONE;
         rec.mode = NP_SHUFFLE_OFF;
         global_settings.playlist_shuffle = false;
@@ -1107,6 +1433,7 @@ int lib_shuffle_set_mode(enum np_shuffle mode)
         rec.flags &= ~LIB_SHUF_F_LAP;
         if (gone > 0)
             lib_shuf_count_unqueue(&rec, (uint32_t)gone);
+        qd.n = 0;
         lib_shuf_count_lap_from(&rec, 1);
         src_tick = playlist_get_current()->created_tick;
         /* p090: the first batch, then the backfill from the UI pass, as
@@ -1124,4 +1451,81 @@ int lib_shuffle_set_mode(enum np_shuffle mode)
         (void)gone;             /* trace only */
         return mode_done(mode);
     }
+}
+
+bool lib_shuffle_album_on(void)
+{
+    return around(LIB_SHUF_F_ALBUM);
+}
+
+/* The ordinary queue's songs are back in order: shuffled as before, at
+ * the same place? */
+static bool ordinary_again(enum np_shuffle mode)
+{
+    struct grp_ctx g;
+
+    if (!kept.ok || kept.index >= playlist_amount())
+        return false;
+    if (mode == NP_SHUFFLE_ALBUMS)
+    {
+        g.seed = kept.seed;
+        if (!lib_queue_groups(&g.bits, &g.n)
+            || playlist_reorder_ipodui(NULL, grp_reorder, &g, g.seed) < 0)
+            return false;
+        playlist_again_ipodui(0, kept.first, kept.index);
+    }
+    else
+        playlist_again_ipodui(kept.seed, kept.first, kept.index);
+    global_settings.playlist_shuffle = true;
+    UPDATE_TRACE("shuf: queue goes on at %d of %d", kept.index,
+                 playlist_amount());
+    return entry_at(kept.index) == kept.cur;
+}
+
+int lib_shuffle_album(bool on)
+{
+    enum np_shuffle mode;
+    uint32_t cur = playing_entry();
+    uint8_t from;
+
+    if (on == lib_shuffle_album_on())
+        return 0;
+    if (cur == SHUF_NONE)
+        return -1;
+    lib_shuffle_settle();           /* a refill under way: its record */
+    if (on)
+    {
+        mode = lib_shuffle_mode();
+        from = lib_shuffle_active() || around(LIB_SHUF_F_ALL)
+               ? LIB_SHUF_F_FROM_LIB : 0;
+        keep_put(cur);
+        if (lib_queue_around(LIB_AROUND_ALBUM, (int)cur) < 0)
+            return -1;
+        around_set(LIB_SHUF_F_ALBUM | from, mode);
+        start_fill = false;
+        return 0;
+    }
+    mode = (enum np_shuffle)rec.mode;
+    if (rec.flags & LIB_SHUF_F_FROM_LIB)
+    {
+        if (mode != NP_SHUFFLE_OFF
+            && (keep_get(mode) == 0 || source_around(mode) == 0))
+            return 0;
+        if (lib_queue_around(LIB_AROUND_ALL, (int)cur) == 0)
+        {
+            around_set(LIB_SHUF_F_ALL, NP_SHUFFLE_OFF);
+            return 0;
+        }
+    }
+    else if (lib_queue_around(LIB_AROUND_ORIGIN, (int)cur) == 0)
+    {
+        around_set(0, mode);
+        if (mode != NP_SHUFFLE_OFF && !ordinary_again(mode))
+            ordinary_set_mode(mode);
+        return 0;
+    }
+    /* what it was is not known (a playlist, or before a restart): the
+     * album stays queued, an ordinary queue */
+    around_set(0, NP_SHUFFLE_OFF);
+    return 0;
 }
